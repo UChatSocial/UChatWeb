@@ -1,0 +1,188 @@
+export interface SessionUser {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  session_token: string;
+  session_id: string;
+}
+
+export interface QrSession {
+  qr_code: string;
+  pairing_code: string;
+  poll_secret: string;
+  device_name: string;
+  platform: string;
+  expires_at: string;
+}
+
+export interface QrClaimResult {
+  status: 'pending' | 'approved' | 'expired' | 'rejected' | string;
+  user_id?: string;
+  username?: string;
+  display_name?: string;
+  avatar_url?: string | null;
+  session_token?: string;
+  session_id?: string;
+}
+
+export interface Profile {
+  id: string;
+  username: string;
+  username_lower: string;
+  display_name: string;
+  about: string | null;
+  avatar_url: string | null;
+  online: boolean;
+  last_seen: string | null;
+  read_receipts: boolean;
+  discoverable: boolean;
+}
+
+export type ConversationKind = 'direct' | 'group';
+
+export type MessageType =
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'voice'
+  | 'audio'
+  | 'document'
+  | 'location'
+  | 'contact';
+
+export interface Conversation {
+  id: string;
+  kind: ConversationKind;
+  member_uids: string[];
+  admin_uids: string[];
+  title: string | null;
+  description: string | null;
+  avatar_url: string | null;
+  member_names: Record<string, string> | null;
+  member_usernames: Record<string, string> | null;
+  last_message_text: string | null;
+  last_message_type: MessageType | string | null;
+  last_message_sender_id: string | null;
+  last_message_at: string | null;
+  typing_uid: string | null;
+  typing_at: string | null;
+  created_by: string | null;
+}
+
+export interface ChatPref {
+  owner_id: string;
+  conversation_id: string;
+  pinned: boolean;
+  archived: boolean;
+  muted: boolean;
+  hidden: boolean;
+  unread_count: number;
+}
+
+export interface Message {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  sender_name: string | null;
+  member_uids: string[];
+  message_type: MessageType;
+  text: string | null;
+  media_url: string | null;
+  media_name: string | null;
+  media_duration_sec: number | null;
+  waveform: number[] | null;
+  reply_to_id: string | null;
+  reply_to_text: string | null;
+  reply_to_sender: string | null;
+  forwarded: boolean;
+  edited: boolean;
+  deleted: boolean;
+  delivered_to: string[];
+  read_by: string[];
+  starred_by: string[];
+  reactions: Record<string, string[] | string> | null;
+  created_at: string;
+  updated_at: string | null;
+  /** Client-only optimistic flag (never sent to DB) */
+  _pending?: boolean;
+  _failed?: boolean;
+}
+
+export interface Channel {
+  id: string;
+  owner_id: string;
+  name: string;
+  handle?: string | null;
+  description: string | null;
+  avatar_url: string | null;
+  follower_count?: number | null;
+  verified?: boolean;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface ChannelPost {
+  id: string;
+  channel_id: string;
+  author_id?: string | null;
+  text: string | null;
+  media_url: string | null;
+  media_type?: string | null;
+  reactions?: Record<string, number | string[]> | null;
+  views_count?: number | null;
+  created_at: string;
+}
+
+export interface FollowedChannel {
+  user_id?: string;
+  follower_id?: string;
+  channel_id: string;
+  muted?: boolean;
+  created_at?: string;
+}
+
+export type CallType = 'audio' | 'video';
+export type CallStatus =
+  | 'ringing'
+  | 'connecting'
+  | 'connected'
+  | 'ended'
+  | 'rejected'
+  | 'cancelled';
+
+export interface CallRecord {
+  id: string;
+  caller_id: string;
+  callee_id: string;
+  participant_uids: string[];
+  call_type: CallType;
+  status: CallStatus;
+  sdp_offer: string | null;
+  sdp_answer: string | null;
+  duration_sec: number | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CallIceCandidate {
+  id?: string;
+  call_id: string;
+  sender_id: string;
+  candidate: string;
+  sdp_mid?: string | null;
+  sdp_m_line_index?: number | null;
+  created_at?: string;
+}
+
+export type SidebarTab = 'chats' | 'channels' | 'calls';
+export type ChatFilter = 'all' | 'unread' | 'groups' | 'pinned' | 'archived';
+
+export interface RealtimeTableEvent {
+  source: 'postgres_changes' | 'broadcast';
+  table: string;
+  eventType?: 'INSERT' | 'UPDATE' | 'DELETE' | string;
+  record?: Record<string, unknown>;
+  oldRecord?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+}

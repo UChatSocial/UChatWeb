@@ -1,0 +1,321 @@
+import type { Conversation, Message, Profile } from '../types/uchat';
+
+export function detectBrowserAndOS(): { deviceName: string; platform: string } {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = 'Opera';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  let os = 'Web';
+  if (/Windows NT/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return {
+    deviceName: `${browser} on ${os}`,
+    platform: os,
+  };
+}
+
+export function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Validates media/avatar URLs so javascript:, vbscript:, or unsafe data: URIs are never rendered.
+ */
+export function isSafeMediaUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('blob:')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeExternalUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function formatPairingCode(code: string): string {
+  const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (clean.length === 8) {
+    return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  }
+  return code;
+}
+
+export function formatMessageTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function formatConversationListTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (isToday) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+
+  if (isYesterday) return 'Yesterday';
+
+  const diffDays = (now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
+  if (diffDays < 7) {
+    return date.toLocaleDateString([], { weekday: 'short' });
+  }
+
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+export function formatDateDivider(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) return 'Today';
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return 'Yesterday';
+  }
+
+  return date.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
+  });
+}
+
+export function formatLastSeen(online: boolean | undefined, lastSeen: string | null | undefined): string {
+  if (online) return 'Online';
+  if (!lastSeen) return 'Offline';
+  const date = new Date(lastSeen);
+  if (Number.isNaN(date.getTime())) return 'Offline';
+  const now = new Date();
+  const diffMin = Math.floor((now.getTime() - date.getTime()) / 60000);
+  if (diffMin < 1) return 'Last seen just now';
+  if (diffMin < 60) return `Last seen ${diffMin}m ago`;
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) {
+    return `Last seen today at ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  }
+  return `Last seen ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+export function formatDuration(seconds: number | null | undefined): string {
+  const sec = Math.max(0, Math.floor(seconds ?? 0));
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${mins}:${rem.toString().padStart(2, '0')}`;
+}
+
+export function getInitials(name: string | null | undefined): string {
+  if (!name) return '?';
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+const AVATAR_PALETTE = [
+  'bg-[#133A25] text-[#7CF0A8]',
+  'bg-[#17362D] text-[#6EE7B7]',
+  'bg-[#1D3528] text-[#86EFAC]',
+  'bg-[#153138] text-[#67E8F9]',
+  'bg-[#2A3321] text-[#BEF264]',
+  'bg-[#2C2C3B] text-[#C4B5FD]',
+  'bg-[#382A22] text-[#FDBA74]',
+];
+
+export function getAvatarColorClass(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+}
+
+export function getPeerUid(conv: Conversation, myUid: string): string | null {
+  if (conv.kind !== 'direct') return null;
+  const peer = (conv.member_uids || []).find((uid) => uid !== myUid);
+  return peer ?? myUid;
+}
+
+export function getConversationDisplayName(
+  conv: Conversation,
+  myUid: string,
+  profilesById: Record<string, Profile>
+): string {
+  if (conv.kind === 'group') {
+    return conv.title?.trim() || 'Untitled Group';
+  }
+  const peerUid = getPeerUid(conv, myUid);
+  if (peerUid) {
+    const profile = profilesById[peerUid];
+    if (profile?.display_name) return profile.display_name;
+    if (conv.member_names && conv.member_names[peerUid]) return conv.member_names[peerUid];
+    if (profile?.username) return `@${profile.username}`;
+    if (conv.member_usernames && conv.member_usernames[peerUid]) {
+      return `@${conv.member_usernames[peerUid]}`;
+    }
+  }
+  return conv.title || 'Direct Chat';
+}
+
+export function getConversationAvatar(
+  conv: Conversation,
+  myUid: string,
+  profilesById: Record<string, Profile>
+): string | null {
+  if (conv.kind === 'group') {
+    return isSafeMediaUrl(conv.avatar_url) ? conv.avatar_url : null;
+  }
+  const peerUid = getPeerUid(conv, myUid);
+  if (peerUid && profilesById[peerUid]?.avatar_url && isSafeMediaUrl(profilesById[peerUid].avatar_url)) {
+    return profilesById[peerUid].avatar_url;
+  }
+  return isSafeMediaUrl(conv.avatar_url) ? conv.avatar_url : null;
+}
+
+export function isTypingActive(conv: Conversation, myUid: string): boolean {
+  if (!conv.typing_uid || conv.typing_uid === myUid || !conv.typing_at) return false;
+  const ts = new Date(conv.typing_at).getTime();
+  if (Number.isNaN(ts)) return false;
+  return Date.now() - ts < 7000;
+}
+
+export function getLastMessagePreview(conv: Conversation): string {
+  if (conv.last_message_text) return conv.last_message_text;
+  switch (conv.last_message_type) {
+    case 'image':
+      return 'Photo';
+    case 'video':
+      return 'Video';
+    case 'voice':
+      return 'Voice message';
+    case 'audio':
+      return 'Audio';
+    case 'document':
+      return 'Document';
+    case 'location':
+      return 'Location';
+    case 'contact':
+      return 'Contact';
+    default:
+      return 'No messages yet';
+  }
+}
+
+/**
+ * Normalizes Supabase `reactions` JSONB regardless of whether Android wrote
+ * `{ [emoji]: string[] }` or `{ [uid]: emoji }`.
+ */
+export function normalizeReactions(
+  raw: Message['reactions']
+): Array<{ emoji: string; userIds: string[] }> {
+  if (!raw || typeof raw !== 'object') return [];
+  const byEmoji: Record<string, Set<string>> = {};
+
+  for (const [key, val] of Object.entries(raw)) {
+    if (Array.isArray(val)) {
+      if (!byEmoji[key]) byEmoji[key] = new Set();
+      for (const uid of val) {
+        if (typeof uid === 'string') byEmoji[key].add(uid);
+      }
+    } else if (typeof val === 'string' && val.trim().length > 0) {
+      if (!byEmoji[val]) byEmoji[val] = new Set();
+      byEmoji[val].add(key);
+    }
+  }
+
+  return Object.entries(byEmoji)
+    .map(([emoji, set]) => ({ emoji, userIds: Array.from(set) }))
+    .filter((item) => item.userIds.length > 0);
+}
+
+export function toggleReactionMap(
+  raw: Message['reactions'],
+  emoji: string,
+  userId: string
+): Record<string, string[]> {
+  const normalized = normalizeReactions(raw);
+  const map: Record<string, string[]> = {};
+  for (const entry of normalized) {
+    map[entry.emoji] = [...entry.userIds];
+  }
+
+  const existing = map[emoji] ?? [];
+  if (existing.includes(userId)) {
+    const next = existing.filter((id) => id !== userId);
+    if (next.length === 0) delete map[emoji];
+    else map[emoji] = next;
+  } else {
+    map[emoji] = [...existing, userId];
+  }
+
+  return map;
+}
+
+export function sanitizeFileExtension(fileName: string, fallback: string): string {
+  const parts = fileName.split('.');
+  if (parts.length < 2) return fallback;
+  const ext = parts[parts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!ext || ext.length > 8) return fallback;
+  return ext;
+}

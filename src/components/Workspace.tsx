@@ -1,0 +1,1073 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Lock, MessageSquare } from 'lucide-react';
+import type {
+  CallRecord,
+  Channel,
+  ChannelPost,
+  ChatPref,
+  Conversation,
+  Message,
+  MessageType,
+  Profile,
+  SessionUser,
+  SidebarTab,
+} from '../types/uchat';
+import * as api from '../lib/supabaseApi';
+import { localDb } from '../lib/localDb';
+import { uchatRealtime } from '../lib/realtime';
+import { generateUuid, getConversationDisplayName, toggleReactionMap } from '../lib/utils';
+import { useWebRTC } from '../hooks/useWebRTC';
+import { Sidebar } from './Sidebar';
+import { ChatPane } from './ChatPane';
+import { ChannelPane } from './ChannelPane';
+import { CallOverlay } from './CallOverlay';
+import {
+  CreateChannelModal,
+  ForwardModal,
+  NewChatModal,
+  SettingsModal,
+} from './Modals';
+
+interface WorkspaceProps {
+  sessionUser: SessionUser;
+  onSessionEnded: (reason?: string) => void;
+}
+
+export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnded }) => {
+  const myUid = sessionUser.user_id;
+
+  const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [chatPrefsById, setChatPrefsById] = useState<Record<string, ChatPref>>({});
+  const [profilesById, setProfilesById] = useState<Record<string, Profile>>({});
+  const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
+  const [loadingMessagesFor, setLoadingMessagesFor] = useState<string | null>(null);
+
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [followedChannelIds, setFollowedChannelIds] = useState<Set<string>>(new Set());
+  const [channelPostsById, setChannelPostsById] = useState<Record<string, ChannelPost[]>>({});
+  const [loadingChannelPosts, setLoadingChannelPosts] = useState(false);
+
+  const [calls, setCalls] = useState<CallRecord[]>([]);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+
+  // Modals
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [showCreateChannel, setShowCreateChannel] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
+
+  const selectedConvRef = useRef<string | null>(null);
+  const selectedChannelRef = useRef<string | null>(null);
+  const profilesRef = useRef<Record<string, Profile>>({});
+  const prefsRef = useRef<Record<string, ChatPref>>({});
+  const conversationsRef = useRef<Conversation[]>([]);
+  const lastTypingSentRef = useRef<number>(0);
+  const clearTypingTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    selectedConvRef.current = selectedConversationId;
+  }, [selectedConversationId]);
+  useEffect(() => {
+    selectedChannelRef.current = selectedChannelId;
+  }, [selectedChannelId]);
+  useEffect(() => {
+    profilesRef.current = profilesById;
+  }, [profilesById]);
+  useEffect(() => {
+    prefsRef.current = chatPrefsById;
+  }, [chatPrefsById]);
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  const myProfile = profilesById[myUid] ?? null;
+
+  const ensureProfilesLoaded = useCallback(async (uids: string[]) => {
+    const missing = Array.from(new Set(uids.filter((id) => id && !profilesRef.current[id])));
+    if (!missing.length) return;
+    try {
+      const fetched = await api.fetchProfilesByIds(missing);
+      if (fetched.length) {
+        await localDb.putProfiles(fetched);
+        setProfilesById((prev) => {
+          const next = { ...prev };
+          for (const p of fetched) next[p.id] = p;
+          return next;
+        });
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const refreshCalls = useCallback(async () => {
+    try {
+      const remoteCalls = await api.fetchCalls(myUid);
+      await localDb.putCalls(remoteCalls);
+      setCalls(remoteCalls);
+      const peerIds = remoteCalls.flatMap((c) => [c.caller_id, c.callee_id]);
+      ensureProfilesLoaded(peerIds);
+    } catch {
+      // keep cached calls
+    }
+  }, [ensureProfilesLoaded, myUid]);
+
+  const webrtc = useWebRTC(myUid, refreshCalls);
+
+  const refreshConversationsAndPrefs = useCallback(async () => {
+    try {
+      const [remoteConvs, remotePrefs] = await Promise.all([
+        api.fetchConversations(myUid),
+        api.fetchChatPrefs(myUid),
+      ]);
+
+      await Promise.all([
+        localDb.putConversations(remoteConvs),
+        localDb.putChatPrefs(remotePrefs),
+      ]);
+
+      // Merge remote conversations with cached ones so local-first history remains accessible
+      setConversations((prev) => {
+        const map = new Map<string, Conversation>();
+        for (const c of prev) map.set(c.id, c);
+        for (const c of remoteConvs) map.set(c.id, c);
+        return Array.from(map.values()).sort((a, b) => {
+          const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+          const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+          return tb - ta;
+        });
+      });
+
+      setChatPrefsById((prev) => {
+        const next = { ...prev };
+        for (const p of remotePrefs) next[p.conversation_id] = p;
+        return next;
+      });
+
+      const allMemberUids = remoteConvs.flatMap((c) => c.member_uids || []);
+      ensureProfilesLoaded([myUid, ...allMemberUids]);
+    } catch {
+      // Offline / transient network error -> local IndexedDB cache stays active
+    }
+  }, [ensureProfilesLoaded, myUid]);
+
+  const refreshChannels = useCallback(async () => {
+    try {
+      const [remoteChannels, followed] = await Promise.all([
+        api.fetchChannels(),
+        api.fetchFollowedChannels(myUid),
+      ]);
+      await localDb.putChannels(remoteChannels);
+      setChannels(remoteChannels);
+      setFollowedChannelIds(new Set(followed.map((f) => f.channel_id)));
+    } catch {
+      // Keep local cache
+    }
+  }, [myUid]);
+
+  const markConversationReadAndDelivered = useCallback(
+    async (convId: string, list: Message[]) => {
+      const readReceiptsEnabled = profilesRef.current[myUid]?.read_receipts ?? true;
+      const toUpdate = list.filter((m) => {
+        if (m.sender_id === myUid || m.deleted) return false;
+        const needsDelivered = !(m.delivered_to || []).includes(myUid);
+        const needsRead = readReceiptsEnabled && !(m.read_by || []).includes(myUid);
+        return needsDelivered || needsRead;
+      });
+
+      if (toUpdate.length > 0) {
+        await Promise.all(
+          toUpdate.slice(-25).map((m) => {
+            const nextDelivered = Array.from(new Set([...(m.delivered_to || []), myUid]));
+            const nextRead = readReceiptsEnabled
+              ? Array.from(new Set([...(m.read_by || []), myUid]))
+              : m.read_by || [];
+            return api
+              .updateMessage(m.id, { delivered_to: nextDelivered, read_by: nextRead })
+              .catch(() => {});
+          })
+        );
+        uchatRealtime.broadcastTableChanged('messages', { conversation_id: convId });
+      }
+
+      const pref = prefsRef.current[convId];
+      if (!pref || pref.unread_count > 0) {
+        const nextPref: ChatPref = {
+          owner_id: myUid,
+          conversation_id: convId,
+          pinned: pref?.pinned ?? false,
+          archived: pref?.archived ?? false,
+          muted: pref?.muted ?? false,
+          hidden: pref?.hidden ?? false,
+          unread_count: 0,
+        };
+        setChatPrefsById((prev) => ({ ...prev, [convId]: nextPref }));
+        localDb.putChatPrefs([nextPref]).catch(() => {});
+        api.upsertChatPref(nextPref).catch(() => {});
+      }
+    },
+    [myUid]
+  );
+
+  const loadMessagesForConversation = useCallback(
+    async (convId: string, showSpinner = false) => {
+      // 1. Instant local-first read from IndexedDB
+      const cached = await localDb.getMessages(convId);
+      if (cached.length > 0) {
+        setMessagesByConv((prev) => {
+          const existing = prev[convId] ?? [];
+          const byId = new Map<string, Message>();
+          for (const m of existing) byId.set(m.id, m);
+          for (const m of cached) if (!byId.has(m.id)) byId.set(m.id, m);
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          );
+          return { ...prev, [convId]: merged };
+        });
+      }
+
+      if (showSpinner && cached.length === 0) {
+        setLoadingMessagesFor(convId);
+      }
+
+      // 2. Reconcile with Supabase server (preserving older local-only messages after server cleanup!)
+      try {
+        const remote = await api.fetchMessages(convId);
+        await localDb.putMessages(remote);
+
+        let finalMerged: Message[] = [];
+        setMessagesByConv((prev) => {
+          const byId = new Map<string, Message>();
+          for (const m of prev[convId] ?? []) byId.set(m.id, m);
+          for (const m of cached) byId.set(m.id, m);
+          for (const m of remote) byId.set(m.id, m);
+          finalMerged = Array.from(byId.values()).sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          );
+          return { ...prev, [convId]: finalMerged };
+        });
+
+        if (selectedConvRef.current === convId) {
+          markConversationReadAndDelivered(convId, remote);
+        }
+      } catch {
+        // Offline -> cached messages remain cleanly displayed
+      } finally {
+        setLoadingMessagesFor((curr) => (curr === convId ? null : curr));
+      }
+    },
+    [markConversationReadAndDelivered]
+  );
+
+  const loadPostsForChannel = useCallback(async (channelId: string) => {
+    const cached = await localDb.getChannelPosts(channelId);
+    if (cached.length > 0) {
+      setChannelPostsById((prev) => ({ ...prev, [channelId]: cached }));
+    } else {
+      setLoadingChannelPosts(true);
+    }
+
+    try {
+      const remote = await api.fetchChannelPosts(channelId);
+      await localDb.putChannelPosts(remote);
+      setChannelPostsById((prev) => {
+        const byId = new Map<string, ChannelPost>();
+        for (const p of cached) byId.set(p.id, p);
+        for (const p of remote) byId.set(p.id, p);
+        return {
+          ...prev,
+          [channelId]: Array.from(byId.values()).sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          ),
+        };
+      });
+    } catch {
+      // Keep local cache
+    } finally {
+      setLoadingChannelPosts(false);
+    }
+  }, []);
+
+  // Desktop Notification helper
+  const notifyNewMessage = useCallback(
+    (msg: Message) => {
+      if (msg.sender_id === myUid) return;
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+      if (!document.hidden && selectedConvRef.current === msg.conversation_id) return;
+      if (prefsRef.current[msg.conversation_id]?.muted) return;
+
+      const conv = conversationsRef.current.find((c) => c.id === msg.conversation_id);
+      const title = conv
+        ? getConversationDisplayName(conv, myUid, profilesRef.current)
+        : msg.sender_name || 'New UChat message';
+      const body = msg.text || (msg.message_type === 'voice' ? 'Voice message' : `Sent a ${msg.message_type}`);
+
+      try {
+        const notif = new Notification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          tag: msg.conversation_id,
+        });
+        notif.onclick = () => {
+          window.focus();
+          setActiveTab('chats');
+          setSelectedConversationId(msg.conversation_id);
+          notif.close();
+        };
+      } catch {
+        // Ignore notification errors in restricted contexts
+      }
+    },
+    [myUid]
+  );
+
+  // Initial Hydrate: Local-first IndexedDB -> Live Supabase -> Realtime Connect
+  useEffect(() => {
+    let active = true;
+
+    async function hydrate() {
+      const [cachedConvs, cachedPrefs, cachedProfiles, cachedChannels, cachedCalls] =
+        await Promise.all([
+          localDb.getConversationsForUser(myUid),
+          localDb.getChatPrefs(myUid),
+          localDb.getProfiles(),
+          localDb.getChannels(),
+          localDb.getCallsForUser(myUid),
+        ]);
+
+      if (!active) return;
+      if (cachedConvs.length) setConversations(cachedConvs);
+      if (Object.keys(cachedPrefs).length) setChatPrefsById(cachedPrefs);
+      if (Object.keys(cachedProfiles).length) setProfilesById(cachedProfiles);
+      if (cachedChannels.length) setChannels(cachedChannels);
+      if (cachedCalls.length) setCalls(cachedCalls);
+
+      // Update online presence
+      api
+        .updateMyProfile(myUid, { online: true, last_seen: new Date().toISOString() })
+        .then((p) => {
+          if (p && active) {
+            localDb.putProfiles([p]);
+            setProfilesById((prev) => ({ ...prev, [p.id]: p }));
+          }
+        })
+        .catch(() => {});
+
+      await Promise.all([
+        refreshConversationsAndPrefs(),
+        refreshChannels(),
+        refreshCalls(),
+      ]);
+      webrtc.syncCallsNow();
+    }
+
+    hydrate();
+
+    // Connect Supabase Realtime WebSocket (`realtime:uchat-sync`)
+    uchatRealtime.connect();
+    const unsubStatus = uchatRealtime.onStatus(setRealtimeConnected);
+
+    const unsubEvents = uchatRealtime.onEvent((evt) => {
+      const t = evt.table;
+
+      // Direct idempotent merge if postgres_changes carries the exact message record
+      if (evt.source === 'postgres_changes' && t === 'messages' && evt.record) {
+        const msg = evt.record as unknown as Message;
+        if (msg.id && msg.conversation_id) {
+          localDb.putMessages([msg]).catch(() => {});
+          setMessagesByConv((prev) => {
+            const list = prev[msg.conversation_id] ?? [];
+            const exists = list.some((m) => m.id === msg.id);
+            const next = exists
+              ? list.map((m) => (m.id === msg.id ? msg : m))
+              : [...list, msg].sort(
+                  (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                );
+            return { ...prev, [msg.conversation_id]: next };
+          });
+          if (evt.eventType === 'INSERT') {
+            notifyNewMessage(msg);
+          }
+          if (selectedConvRef.current === msg.conversation_id) {
+            markConversationReadAndDelivered(msg.conversation_id, [msg]);
+          }
+        }
+        refreshConversationsAndPrefs();
+        return;
+      }
+
+      if (t === 'messages' || t === 'conversations' || t === 'chat_prefs' || t === 'all') {
+        refreshConversationsAndPrefs();
+        if (selectedConvRef.current) {
+          loadMessagesForConversation(selectedConvRef.current, false);
+        }
+      }
+
+      if (t === 'profiles') {
+        const rec = evt.record as unknown as Profile | undefined;
+        if (rec?.id) {
+          localDb.putProfiles([rec]).catch(() => {});
+          setProfilesById((prev) => ({ ...prev, [rec.id]: rec }));
+        }
+      }
+
+      if (t === 'channels' || t === 'followed_channels' || t === 'channel_posts') {
+        refreshChannels();
+        if (selectedChannelRef.current) {
+          loadPostsForChannel(selectedChannelRef.current);
+        }
+      }
+
+      if (t === 'calls') {
+        refreshCalls();
+      }
+    });
+
+    const handleBeforeUnload = () => {
+      // Best-effort offline timestamp
+      api.updateMyProfile(myUid, { online: false, last_seen: new Date().toISOString() }).catch(() => {});
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      active = false;
+      unsubStatus();
+      unsubEvents();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      uchatRealtime.disconnect();
+    };
+  }, [
+    loadMessagesForConversation,
+    loadPostsForChannel,
+    markConversationReadAndDelivered,
+    myUid,
+    notifyNewMessage,
+    refreshCalls,
+    refreshChannels,
+    refreshConversationsAndPrefs,
+    webrtc.syncCallsNow,
+  ]);
+
+  // Periodic session validation via `uchat_validate_session()` (revocation from Android Linked Devices)
+  useEffect(() => {
+    let active = true;
+
+    const checkSession = async () => {
+      const valid = await api.validateSession();
+      if (!valid && active) {
+        api.clearSessionToken();
+        uchatRealtime.disconnect();
+        onSessionEnded('Your web session was revoked from UChat Android Linked Devices.');
+      }
+    };
+
+    const interval = window.setInterval(checkSession, 25_000);
+    const onFocus = () => checkSession();
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [onSessionEnded]);
+
+  // Load messages when selecting conversation
+  useEffect(() => {
+    if (selectedConversationId) {
+      loadMessagesForConversation(selectedConversationId, true);
+    }
+  }, [loadMessagesForConversation, selectedConversationId]);
+
+  // Load posts when selecting channel
+  useEffect(() => {
+    if (selectedChannelId) {
+      loadPostsForChannel(selectedChannelId);
+    }
+  }, [loadPostsForChannel, selectedChannelId]);
+
+  const selectedConversation = useMemo(
+    () => conversations.find((c) => c.id === selectedConversationId) ?? null,
+    [conversations, selectedConversationId]
+  );
+
+  const selectedChannel = useMemo(
+    () => channels.find((c) => c.id === selectedChannelId) ?? null,
+    [channels, selectedChannelId]
+  );
+
+  /* ===========================
+     MESSAGE & CONVERSATION ACTIONS
+     =========================== */
+
+  const handleTypingActivity = useCallback(() => {
+    const convId = selectedConvRef.current;
+    if (!convId) return;
+    const now = Date.now();
+    if (now - lastTypingSentRef.current > 2400) {
+      lastTypingSentRef.current = now;
+      api
+        .updateConversation(convId, {
+          typing_uid: myUid,
+          typing_at: new Date().toISOString(),
+        })
+        .then(() => {
+          uchatRealtime.broadcastTableChanged('conversations', { conversation_id: convId });
+        })
+        .catch(() => {});
+    }
+
+    if (clearTypingTimerRef.current !== null) {
+      window.clearTimeout(clearTypingTimerRef.current);
+    }
+    clearTypingTimerRef.current = window.setTimeout(() => {
+      api
+        .updateConversation(convId, { typing_uid: null, typing_at: null })
+        .then(() => {
+          uchatRealtime.broadcastTableChanged('conversations', { conversation_id: convId });
+        })
+        .catch(() => {});
+    }, 4000);
+  }, [myUid]);
+
+  const sendMessageRecord = useCallback(
+    async (
+      conv: Conversation,
+      payload: {
+        message_type: MessageType;
+        text: string | null;
+        media_url?: string | null;
+        media_name?: string | null;
+        media_duration_sec?: number | null;
+        waveform?: number[] | null;
+        replyTo?: Message | null;
+        forwarded?: boolean;
+      }
+    ) => {
+      const nowIso = new Date().toISOString();
+      const msgId = generateUuid();
+      const senderName = myProfile?.display_name || sessionUser.display_name || sessionUser.username;
+
+      const optimistic: Message = {
+        id: msgId,
+        conversation_id: conv.id,
+        sender_id: myUid,
+        sender_name: senderName,
+        member_uids: conv.member_uids,
+        message_type: payload.message_type,
+        text: payload.text,
+        media_url: payload.media_url ?? null,
+        media_name: payload.media_name ?? null,
+        media_duration_sec: payload.media_duration_sec ?? null,
+        waveform: payload.waveform ?? null,
+        reply_to_id: payload.replyTo?.id ?? null,
+        reply_to_text: payload.replyTo
+          ? payload.replyTo.text || payload.replyTo.media_name || payload.replyTo.message_type
+          : null,
+        reply_to_sender: payload.replyTo?.sender_name ?? null,
+        forwarded: Boolean(payload.forwarded),
+        edited: false,
+        deleted: false,
+        delivered_to: [myUid],
+        read_by: [myUid],
+        starred_by: [],
+        reactions: {},
+        created_at: nowIso,
+        updated_at: nowIso,
+        _pending: true,
+      };
+
+      setMessagesByConv((prev) => ({
+        ...prev,
+        [conv.id]: [...(prev[conv.id] ?? []), optimistic],
+      }));
+
+      try {
+        const { _pending, _failed, ...dbRow } = optimistic;
+        void _pending;
+        void _failed;
+
+        const saved = await api.insertMessage(dbRow);
+        await localDb.putMessages([saved]);
+
+        setMessagesByConv((prev) => ({
+          ...prev,
+          [conv.id]: (prev[conv.id] ?? []).map((m) => (m.id === msgId ? saved : m)),
+        }));
+
+        const previewText =
+          payload.text ||
+          (payload.message_type === 'image'
+            ? 'Photo'
+            : payload.message_type === 'video'
+            ? 'Video'
+            : payload.message_type === 'voice'
+            ? 'Voice message'
+            : payload.media_name || 'Attachment');
+
+        await api.updateConversation(conv.id, {
+          last_message_text: previewText,
+          last_message_type: payload.message_type,
+          last_message_sender_id: myUid,
+          last_message_at: saved.created_at,
+          typing_uid: null,
+          typing_at: null,
+        });
+
+        uchatRealtime.broadcastTableChanged('messages', { conversation_id: conv.id, message_id: saved.id });
+        uchatRealtime.broadcastTableChanged('conversations', { conversation_id: conv.id });
+        refreshConversationsAndPrefs();
+      } catch {
+        setMessagesByConv((prev) => ({
+          ...prev,
+          [conv.id]: (prev[conv.id] ?? []).map((m) =>
+            m.id === msgId ? { ...m, _pending: false, _failed: true } : m
+          ),
+        }));
+      }
+    },
+    [myProfile?.display_name, myUid, refreshConversationsAndPrefs, sessionUser.display_name, sessionUser.username]
+  );
+
+  const handleSendText = async (text: string, replyTo: Message | null) => {
+    if (!selectedConversation) return;
+    await sendMessageRecord(selectedConversation, {
+      message_type: 'text',
+      text,
+      replyTo,
+    });
+  };
+
+  const handleSendMedia = async (
+    file: Blob,
+    messageType: Extract<MessageType, 'image' | 'video' | 'document' | 'voice'>,
+    meta: { fileName?: string; caption?: string; durationSec?: number; waveform?: number[] },
+    replyTo: Message | null
+  ) => {
+    if (!selectedConversation) return;
+    const folderMap = {
+      image: 'images',
+      video: 'videos',
+      voice: 'voice',
+      document: 'documents',
+    } as const;
+
+    const { publicUrl } = await api.uploadMedia(
+      myUid,
+      folderMap[messageType],
+      file,
+      meta.fileName
+    );
+
+    await sendMessageRecord(selectedConversation, {
+      message_type: messageType,
+      text: meta.caption ?? null,
+      media_url: publicUrl,
+      media_name: meta.fileName ?? null,
+      media_duration_sec: meta.durationSec ?? null,
+      waveform: meta.waveform ?? null,
+      replyTo,
+    });
+  };
+
+  const handleEditMessage = async (msg: Message, newText: string) => {
+    const updated: Message = { ...msg, text: newText, edited: true, updated_at: new Date().toISOString() };
+    setMessagesByConv((prev) => ({
+      ...prev,
+      [msg.conversation_id]: (prev[msg.conversation_id] ?? []).map((m) =>
+        m.id === msg.id ? updated : m
+      ),
+    }));
+    await localDb.putMessages([updated]);
+    await api.updateMessage(msg.id, { text: newText, edited: true });
+    uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
+  };
+
+  const handleDeleteMessage = async (msg: Message) => {
+    const updated: Message = { ...msg, deleted: true, text: null, updated_at: new Date().toISOString() };
+    setMessagesByConv((prev) => ({
+      ...prev,
+      [msg.conversation_id]: (prev[msg.conversation_id] ?? []).map((m) =>
+        m.id === msg.id ? updated : m
+      ),
+    }));
+    await localDb.putMessages([updated]);
+    await api.updateMessage(msg.id, { deleted: true, text: null });
+    uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
+  };
+
+  const handleReactMessage = async (msg: Message, emoji: string) => {
+    const nextReactions = toggleReactionMap(msg.reactions, emoji, myUid);
+    const updated: Message = { ...msg, reactions: nextReactions };
+    setMessagesByConv((prev) => ({
+      ...prev,
+      [msg.conversation_id]: (prev[msg.conversation_id] ?? []).map((m) =>
+        m.id === msg.id ? updated : m
+      ),
+    }));
+    await localDb.putMessages([updated]);
+    await api.updateMessage(msg.id, { reactions: nextReactions });
+    uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
+  };
+
+  const handleStarMessage = async (msg: Message) => {
+    const current = msg.starred_by || [];
+    const nextStarred = current.includes(myUid)
+      ? current.filter((id) => id !== myUid)
+      : [...current, myUid];
+    const updated: Message = { ...msg, starred_by: nextStarred };
+    setMessagesByConv((prev) => ({
+      ...prev,
+      [msg.conversation_id]: (prev[msg.conversation_id] ?? []).map((m) =>
+        m.id === msg.id ? updated : m
+      ),
+    }));
+    await localDb.putMessages([updated]);
+    await api.updateMessage(msg.id, { starred_by: nextStarred });
+    uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
+  };
+
+  const handleTogglePref = async (field: 'pinned' | 'muted' | 'archived') => {
+    if (!selectedConversation) return;
+    const prev = chatPrefsById[selectedConversation.id];
+    const next: ChatPref = {
+      owner_id: myUid,
+      conversation_id: selectedConversation.id,
+      pinned: prev?.pinned ?? false,
+      archived: prev?.archived ?? false,
+      muted: prev?.muted ?? false,
+      hidden: prev?.hidden ?? false,
+      unread_count: prev?.unread_count ?? 0,
+      [field]: !(prev?.[field] ?? false),
+    };
+    setChatPrefsById((map) => ({ ...map, [selectedConversation.id]: next }));
+    await localDb.putChatPrefs([next]);
+    await api.upsertChatPref(next);
+    uchatRealtime.broadcastTableChanged('chat_prefs', { conversation_id: selectedConversation.id });
+  };
+
+  const handleStartDirectChat = async (peer: Profile) => {
+    // Reuse existing direct conversation if one already exists
+    const existing = conversations.find(
+      (c) =>
+        c.kind === 'direct' &&
+        c.member_uids.length === 2 &&
+        c.member_uids.includes(myUid) &&
+        c.member_uids.includes(peer.id)
+    );
+    if (existing) {
+      setActiveTab('chats');
+      setSelectedConversationId(existing.id);
+      return;
+    }
+
+    const myName = myProfile?.display_name || sessionUser.display_name || sessionUser.username;
+    const myUsername = myProfile?.username || sessionUser.username;
+
+    const created = await api.createConversation({
+      kind: 'direct',
+      member_uids: [myUid, peer.id],
+      admin_uids: [myUid, peer.id],
+      member_names: {
+        [myUid]: myName,
+        [peer.id]: peer.display_name || peer.username,
+      },
+      member_usernames: {
+        [myUid]: myUsername,
+        [peer.id]: peer.username,
+      },
+      created_by: myUid,
+    });
+
+    await localDb.putProfiles([peer]);
+    await localDb.putConversations([created]);
+    setProfilesById((prev) => ({ ...prev, [peer.id]: peer }));
+    setConversations((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+    setActiveTab('chats');
+    setSelectedConversationId(created.id);
+    uchatRealtime.broadcastTableChanged('conversations', { conversation_id: created.id });
+  };
+
+  const handleCreateGroup = async (title: string, members: Profile[]) => {
+    const myName = myProfile?.display_name || sessionUser.display_name || sessionUser.username;
+    const myUsername = myProfile?.username || sessionUser.username;
+    const memberUids = Array.from(new Set([myUid, ...members.map((m) => m.id)]));
+    const memberNames: Record<string, string> = { [myUid]: myName };
+    const memberUsernames: Record<string, string> = { [myUid]: myUsername };
+    for (const m of members) {
+      memberNames[m.id] = m.display_name || m.username;
+      memberUsernames[m.id] = m.username;
+    }
+
+    const created = await api.createConversation({
+      kind: 'group',
+      title,
+      member_uids: memberUids,
+      admin_uids: [myUid],
+      member_names: memberNames,
+      member_usernames: memberUsernames,
+      created_by: myUid,
+    });
+
+    await localDb.putProfiles(members);
+    await localDb.putConversations([created]);
+    setProfilesById((prev) => {
+      const next = { ...prev };
+      for (const m of members) next[m.id] = m;
+      return next;
+    });
+    setConversations((prev) => [created, ...prev]);
+    setActiveTab('chats');
+    setSelectedConversationId(created.id);
+    uchatRealtime.broadcastTableChanged('conversations', { conversation_id: created.id });
+  };
+
+  const handleToggleFollowChannel = async (channel: Channel) => {
+    const isFollowed = followedChannelIds.has(channel.id);
+    setFollowedChannelIds((prev) => {
+      const next = new Set(prev);
+      if (isFollowed) next.delete(channel.id);
+      else next.add(channel.id);
+      return next;
+    });
+
+    if (isFollowed) {
+      await api.unfollowChannel(myUid, channel.id);
+    } else {
+      await api.followChannel(myUid, channel.id);
+    }
+    uchatRealtime.broadcastTableChanged('followed_channels', { channel_id: channel.id });
+  };
+
+  const handleCreateChannel = async (name: string, description: string) => {
+    const created = await api.createChannel({
+      owner_id: myUid,
+      name,
+      description: description || null,
+    });
+    await api.followChannel(myUid, created.id).catch(() => {});
+    await localDb.putChannels([created]);
+    setChannels((prev) => [created, ...prev]);
+    setFollowedChannelIds((prev) => new Set(prev).add(created.id));
+    setSelectedChannelId(created.id);
+    uchatRealtime.broadcastTableChanged('channels', { channel_id: created.id });
+  };
+
+  const handlePublishChannelPost = async (
+    channelId: string,
+    text: string,
+    imageFile?: File | null
+  ) => {
+    let mediaUrl: string | null = null;
+    if (imageFile) {
+      const uploaded = await api.uploadMedia(myUid, 'images', imageFile, imageFile.name);
+      mediaUrl = uploaded.publicUrl;
+    }
+    const post = await api.insertChannelPost({
+      channel_id: channelId,
+      author_id: myUid,
+      text: text || null,
+      media_url: mediaUrl,
+      media_type: mediaUrl ? 'image' : null,
+    });
+    await localDb.putChannelPosts([post]);
+    setChannelPostsById((prev) => ({
+      ...prev,
+      [channelId]: [...(prev[channelId] ?? []), post],
+    }));
+    uchatRealtime.broadcastTableChanged('channel_posts', { channel_id: channelId });
+  };
+
+  const handleUpdateProfile = async (
+    patch: Partial<Pick<Profile, 'display_name' | 'about' | 'avatar_url' | 'read_receipts' | 'discoverable'>>
+  ) => {
+    const updated = await api.updateMyProfile(myUid, patch);
+    if (updated) {
+      await localDb.putProfiles([updated]);
+      setProfilesById((prev) => ({ ...prev, [myUid]: updated }));
+      uchatRealtime.broadcastTableChanged('profiles', { user_id: myUid });
+    }
+  };
+
+  const handleSignOut = async () => {
+    await api
+      .updateMyProfile(myUid, { online: false, last_seen: new Date().toISOString() })
+      .catch(() => {});
+    uchatRealtime.disconnect();
+    await api.signOutSession();
+    onSessionEnded();
+  };
+
+  const hasOpenRightPane =
+    (activeTab === 'chats' && Boolean(selectedConversation)) ||
+    (activeTab === 'channels' && Boolean(selectedChannel));
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-[#08100C]">
+      {/* Left Sidebar (hidden on mobile when a conversation or channel is open) */}
+      <div className={`${hasOpenRightPane ? 'hidden md:flex' : 'flex'} h-full w-full md:w-auto`}>
+        <Sidebar
+          sessionUser={sessionUser}
+          myProfile={myProfile}
+          activeTab={activeTab}
+          onChangeTab={(tab) => setActiveTab(tab)}
+          conversations={conversations}
+          chatPrefsById={chatPrefsById}
+          profilesById={profilesById}
+          selectedConversationId={selectedConversationId}
+          onSelectConversation={(id) => {
+            setSelectedConversationId(id);
+            setActiveTab('chats');
+          }}
+          channels={channels}
+          followedChannelIds={followedChannelIds}
+          selectedChannelId={selectedChannelId}
+          onSelectChannel={(id) => {
+            setSelectedChannelId(id);
+            setActiveTab('channels');
+          }}
+          onToggleFollowChannel={handleToggleFollowChannel}
+          calls={calls}
+          onStartCall={(peerId, callType) => webrtc.startCall(peerId, callType)}
+          onOpenNewChat={() => setShowNewChat(true)}
+          onOpenCreateChannel={() => setShowCreateChannel(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onSignOut={handleSignOut}
+          realtimeConnected={realtimeConnected}
+        />
+      </div>
+
+      {/* Right Active Pane */}
+      <main
+        className={`${
+          hasOpenRightPane ? 'flex' : 'hidden md:flex'
+        } h-full min-w-0 flex-1 flex-col overflow-hidden`}
+      >
+        {activeTab === 'channels' && selectedChannel ? (
+          <ChannelPane
+            channel={selectedChannel}
+            posts={channelPostsById[selectedChannel.id] ?? []}
+            loading={loadingChannelPosts}
+            isFollowed={
+              followedChannelIds.has(selectedChannel.id) ||
+              selectedChannel.owner_id === myUid
+            }
+            isOwner={selectedChannel.owner_id === myUid}
+            onToggleFollow={handleToggleFollowChannel}
+            onPublishPost={handlePublishChannelPost}
+            onBackMobile={() => setSelectedChannelId(null)}
+          />
+        ) : selectedConversation ? (
+          <ChatPane
+            conversation={selectedConversation}
+            messages={messagesByConv[selectedConversation.id] ?? []}
+            loadingMessages={loadingMessagesFor === selectedConversation.id}
+            myUserId={myUid}
+            profilesById={profilesById}
+            chatPref={chatPrefsById[selectedConversation.id]}
+            onBackMobile={() => setSelectedConversationId(null)}
+            onSendText={handleSendText}
+            onSendMedia={handleSendMedia}
+            onEditMessage={handleEditMessage}
+            onDeleteMessage={handleDeleteMessage}
+            onReactMessage={handleReactMessage}
+            onStarMessage={handleStarMessage}
+            onForwardMessage={(m) => setForwardingMsg(m)}
+            onTypingActivity={handleTypingActivity}
+            onTogglePref={handleTogglePref}
+            onStartCall={(peerId, callType) => webrtc.startCall(peerId, callType)}
+          />
+        ) : (
+          /* Desktop Idle Workspace State */
+          <div className="uchat-canvas-bg flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#0B2416] text-[#25D366] ring-1 ring-[#25D366]/25">
+              <MessageSquare className="h-8 w-8" />
+            </div>
+            <h2 className="mt-5 text-2xl font-bold tracking-tight text-white">UChat Web</h2>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-[#8AA796]">
+              Select a conversation from the sidebar or start a new chat by searching any
+              @username. Messages, media, and calls stay synced with your UChat Android app.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowNewChat(true)}
+              className="mt-6 rounded-xl bg-[#25D366] px-5 py-2.5 text-sm font-semibold text-[#061A0E] transition-colors hover:bg-[#20BD5A]"
+            >
+              Start a new chat
+            </button>
+            <div className="mt-12 flex items-center gap-2 text-xs text-[#617E6D]">
+              <Lock className="h-3.5 w-3.5" />
+              <span>Local-first IndexedDB cache · In-memory session token</span>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Modals */}
+      {showNewChat && (
+        <NewChatModal
+          myUserId={myUid}
+          onClose={() => setShowNewChat(false)}
+          onStartDirect={handleStartDirectChat}
+          onCreateGroup={handleCreateGroup}
+        />
+      )}
+
+      {showCreateChannel && (
+        <CreateChannelModal
+          onClose={() => setShowCreateChannel(false)}
+          onCreate={handleCreateChannel}
+        />
+      )}
+
+      {forwardingMsg && (
+        <ForwardModal
+          message={forwardingMsg}
+          conversations={conversations}
+          myUserId={myUid}
+          profilesById={profilesById}
+          onClose={() => setForwardingMsg(null)}
+          onForwardTo={async (targetConv, msg) => {
+            await sendMessageRecord(targetConv, {
+              message_type: msg.message_type,
+              text: msg.text,
+              media_url: msg.media_url,
+              media_name: msg.media_name,
+              media_duration_sec: msg.media_duration_sec,
+              waveform: msg.waveform,
+              forwarded: true,
+            });
+            setSelectedConversationId(targetConv.id);
+            setActiveTab('chats');
+          }}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          sessionUser={sessionUser}
+          profile={myProfile}
+          onClose={() => setShowSettings(false)}
+          onUpdateProfile={handleUpdateProfile}
+          onSignOut={handleSignOut}
+        />
+      )}
+
+      {/* WebRTC Audio/Video Call Overlay */}
+      {webrtc.activeCall && (
+        <CallOverlay
+          activeCall={webrtc.activeCall}
+          peerProfile={profilesById[webrtc.activeCall.peerId]}
+          onAccept={webrtc.acceptIncomingCall}
+          onEndOrDecline={webrtc.endOrDeclineCall}
+          onToggleMute={webrtc.toggleMute}
+          onToggleCamera={webrtc.toggleCamera}
+        />
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-emerald-accent: #25D366;
+  --color-emerald-deep: #0B2416;
+  --color-obsidian-950: #08100C;
+  --color-obsidian-900: #0D1612;
+  --color-obsidian-850: #111C16;
+  --color-obsidian-800: #16241C;
+  --color-obsidian-700: #1F3227;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background-color: #08100c;
+    color: #e9f2ec;
+    overflow: hidden;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle dark-emerald chat canvas pattern */
+.uchat-canvas-bg {
+  background-color: #09120e;
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(37, 211, 102, 0.045) 0%, transparent 48%),
+    radial-gradient(circle at 80% 80%, rgba(11, 36, 22, 0.55) 0%, transparent 52%),
+    radial-gradient(rgba(37, 211, 102, 0.055) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
+}
+
+/* Refined obsidian scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 174, 154, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 174, 154, 0.38);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

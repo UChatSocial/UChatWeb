@@ -1,0 +1,59 @@
+import React, { useState } from 'react';
+import { getAvatarColorClass, getInitials, isSafeMediaUrl } from '../lib/utils';
+
+interface AvatarProps {
+  src?: string | null;
+  name: string;
+  seed?: string;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  online?: boolean;
+  className?: string;
+}
+
+const SIZE_MAP: Record<NonNullable<AvatarProps['size']>, string> = {
+  xs: 'h-7 w-7 text-[11px]',
+  sm: 'h-9 w-9 text-xs',
+  md: 'h-11 w-11 text-sm',
+  lg: 'h-14 w-14 text-base',
+  xl: 'h-20 w-20 text-xl',
+};
+
+export const Avatar: React.FC<AvatarProps> = ({
+  src,
+  name,
+  seed,
+  size = 'md',
+  online,
+  className = '',
+}) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const validSrc = !imgFailed && isSafeMediaUrl(src) ? src! : null;
+  const colorClass = getAvatarColorClass(seed || name || 'uchat');
+
+  return (
+    <div className={`relative shrink-0 ${className}`}>
+      {validSrc ? (
+        <img
+          src={validSrc}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className={`${SIZE_MAP[size]} rounded-full object-cover ring-1 ring-white/10`}
+        />
+      ) : (
+        <div
+          aria-label={name}
+          className={`${SIZE_MAP[size]} ${colorClass} flex items-center justify-center rounded-full font-semibold tracking-tight ring-1 ring-white/10 select-none`}
+        >
+          {getInitials(name)}
+        </div>
+      )}
+      {online && (
+        <span
+          aria-label="Online"
+          className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full bg-[#25D366] ring-2 ring-[#0D1612]"
+        />
+      )}
+    </div>
+  );
+};

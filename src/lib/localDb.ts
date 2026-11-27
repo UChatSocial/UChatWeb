@@ -1,0 +1,275 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type {
+  CallRecord,
+  Channel,
+  ChannelPost,
+  ChatPref,
+  Conversation,
+  Message,
+  Profile,
+} from '../types/uchat';
+
+interface UChatDB extends DBSchema {
+  conversations: {
+    key: string;
+    value: Conversation;
+    indexes: { 'by-last-at': string };
+  };
+  messages: {
+    key: string;
+    value: Message;
+    indexes: { 'by-conversation': string };
+  };
+  profiles: {
+    key: string;
+    value: Profile;
+  };
+  chat_prefs: {
+    key: string;
+    value: ChatPref;
+    indexes: { 'by-owner': string };
+  };
+  channels: {
+    key: string;
+    value: Channel;
+  };
+  channel_posts: {
+    key: string;
+    value: ChannelPost;
+    indexes: { 'by-channel': string };
+  };
+  calls: {
+    key: string;
+    value: CallRecord;
+  };
+}
+
+const DB_NAME = 'uchat-web-local-db';
+const DB_VERSION = 1;
+
+let dbPromise: Promise<IDBPDatabase<UChatDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<UChatDB>> {
+  if (!dbPromise) {
+    dbPromise = openDB<UChatDB>(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains('conversations')) {
+          const store = db.createObjectStore('conversations', { keyPath: 'id' });
+          store.createIndex('by-last-at', 'last_message_at');
+        }
+        if (!db.objectStoreNames.contains('messages')) {
+          const store = db.createObjectStore('messages', { keyPath: 'id' });
+          store.createIndex('by-conversation', 'conversation_id');
+        }
+        if (!db.objectStoreNames.contains('profiles')) {
+          db.createObjectStore('profiles', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('chat_prefs')) {
+          const store = db.createObjectStore('chat_prefs', {
+            keyPath: ['owner_id', 'conversation_id'],
+          });
+          store.createIndex('by-owner', 'owner_id');
+        }
+        if (!db.objectStoreNames.contains('channels')) {
+          db.createObjectStore('channels', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('channel_posts')) {
+          const store = db.createObjectStore('channel_posts', { keyPath: 'id' });
+          store.createIndex('by-channel', 'channel_id');
+        }
+        if (!db.objectStoreNames.contains('calls')) {
+          db.createObjectStore('calls', { keyPath: 'id' });
+        }
+      },
+    });
+  }
+  return dbPromise;
+}
+
+export const localDb = {
+  async getConversationsForUser(userId: string): Promise<Conversation[]> {
+    try {
+      const db = await getDb();
+      const all = await db.getAll('conversations');
+      return all
+        .filter((c) => Array.isArray(c.member_uids) && c.member_uids.includes(userId))
+        .sort((a, b) => {
+          const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+          const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+          return tb - ta;
+        });
+    } catch {
+      return [];
+    }
+  },
+
+  async putConversations(conversations: Conversation[]): Promise<void> {
+    if (!conversations.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('conversations', 'readwrite');
+      for (const conv of conversations) {
+        tx.store.put(conv);
+      }
+      await tx.done;
+    } catch {
+      // Ignore IndexedDB quota/private-mode errors gracefully
+    }
+  },
+
+  async getMessages(conversationId: string): Promise<Message[]> {
+    try {
+      const db = await getDb();
+      const list = await db.getAllFromIndex('messages', 'by-conversation', conversationId);
+      return list.sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      );
+    } catch {
+      return [];
+    }
+  },
+
+  async putMessages(messages: Message[]): Promise<void> {
+    if (!messages.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('messages', 'readwrite');
+      for (const msg of messages) {
+        // Strip transient UI flags before caching
+        const { _pending, _failed, ...clean } = msg;
+        void _pending;
+        void _failed;
+        tx.store.put(clean);
+      }
+      await tx.done;
+    } catch {
+      // Ignore quota errors
+    }
+  },
+
+  async getProfiles(): Promise<Record<string, Profile>> {
+    try {
+      const db = await getDb();
+      const all = await db.getAll('profiles');
+      const map: Record<string, Profile> = {};
+      for (const p of all) map[p.id] = p;
+      return map;
+    } catch {
+      return {};
+    }
+  },
+
+  async putProfiles(profiles: Profile[]): Promise<void> {
+    if (!profiles.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('profiles', 'readwrite');
+      for (const p of profiles) tx.store.put(p);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async getChatPrefs(ownerId: string): Promise<Record<string, ChatPref>> {
+    try {
+      const db = await getDb();
+      const all = await db.getAllFromIndex('chat_prefs', 'by-owner', ownerId);
+      const map: Record<string, ChatPref> = {};
+      for (const pref of all) map[pref.conversation_id] = pref;
+      return map;
+    } catch {
+      return {};
+    }
+  },
+
+  async putChatPrefs(prefs: ChatPref[]): Promise<void> {
+    if (!prefs.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('chat_prefs', 'readwrite');
+      for (const pref of prefs) tx.store.put(pref);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async getChannels(): Promise<Channel[]> {
+    try {
+      const db = await getDb();
+      return await db.getAll('channels');
+    } catch {
+      return [];
+    }
+  },
+
+  async putChannels(channels: Channel[]): Promise<void> {
+    if (!channels.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('channels', 'readwrite');
+      for (const ch of channels) tx.store.put(ch);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async getChannelPosts(channelId: string): Promise<ChannelPost[]> {
+    try {
+      const db = await getDb();
+      const posts = await db.getAllFromIndex('channel_posts', 'by-channel', channelId);
+      return posts.sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      );
+    } catch {
+      return [];
+    }
+  },
+
+  async putChannelPosts(posts: ChannelPost[]): Promise<void> {
+    if (!posts.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('channel_posts', 'readwrite');
+      for (const post of posts) tx.store.put(post);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async getCallsForUser(userId: string): Promise<CallRecord[]> {
+    try {
+      const db = await getDb();
+      const all = await db.getAll('calls');
+      return all
+        .filter(
+          (c) =>
+            c.caller_id === userId ||
+            c.callee_id === userId ||
+            (Array.isArray(c.participant_uids) && c.participant_uids.includes(userId))
+        )
+        .sort((a, b) => {
+          const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+          return tb - ta;
+        });
+    } catch {
+      return [];
+    }
+  },
+
+  async putCalls(calls: CallRecord[]): Promise<void> {
+    if (!calls.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('calls', 'readwrite');
+      for (const call of calls) tx.store.put(call);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+};

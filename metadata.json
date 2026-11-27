@@ -1,0 +1,6 @@
+{
+  "name": "UChat Web",
+  "description": "Fast, local-first WhatsApp Web-style companion for UChat with QR device linking, real-time messaging, channels, and WebRTC audio/video calls.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
