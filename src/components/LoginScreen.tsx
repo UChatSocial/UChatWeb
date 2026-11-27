@@ -13,6 +13,7 @@ import type { QrSession, SessionUser } from '../types/uchat';
 import * as api from '../lib/supabaseApi';
 import { detectBrowserAndOS, formatPairingCode } from '../lib/utils';
 import { PWAInstallButton } from './PWAControls';
+import { UChatLogo } from './UChatLogo';
 
 interface LoginScreenProps {
   onAuthenticated: (user: SessionUser) => void;
@@ -173,18 +174,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       {/* Minimal Header */}
       <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between gap-6 px-6 py-6">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#25D366] text-[#071A0F] shadow-lg shadow-[#25D366]/15">
-            <svg viewBox="0 0 32 32" className="h-6 w-6" fill="none">
-              <path
-                d="M16 4C9.4 4 4 9 4 15.2c0 2.4.8 4.7 2.2 6.5L4.8 27.5l5.9-1.5c1.6.9 3.5 1.3 5.3 1.3 6.6 0 12-5 12-11.2S22.6 4 16 4z"
-                fill="currentColor"
-              />
-              <path
-                d="M11.8 11.2v5.4c0 2.3 1.9 4.2 4.2 4.2s4.2-1.9 4.2-4.2v-5.4h-2.5v5.4c0 .95-.75 1.7-1.7 1.7s-1.7-.75-1.7-1.7v-5.4h-2.5z"
-                fill="#25D366"
-              />
-            </svg>
-          </div>
+          <UChatLogo className="h-10 w-10 shrink-0 shadow-lg shadow-black/35" />
           <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap">
             UChat Web
           </span>

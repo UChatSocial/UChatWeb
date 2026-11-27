@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, MessageSquare } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import type {
   CallRecord,
   Channel,
@@ -21,6 +21,7 @@ import { Sidebar } from './Sidebar';
 import { ChatPane } from './ChatPane';
 import { ChannelPane } from './ChannelPane';
 import { CallOverlay } from './CallOverlay';
+import { UChatLogo } from './UChatLogo';
 import {
   CreateChannelModal,
   ForwardModal,
@@ -984,9 +985,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
         ) : (
           /* Desktop Idle Workspace State */
           <div className="uchat-canvas-bg flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#0B2416] text-[#25D366] ring-1 ring-[#25D366]/25">
-              <MessageSquare className="h-8 w-8" />
-            </div>
+            <UChatLogo className="h-20 w-20 shadow-xl shadow-black/40" />
             <h2 className="mt-5 text-2xl font-bold tracking-tight text-white">UChat Web</h2>
             <p className="mt-2 max-w-md text-sm leading-relaxed text-[#8AA796]">
               Select a conversation from the sidebar or start a new chat by searching any

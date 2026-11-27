@@ -40,6 +40,7 @@ import {
 } from '../lib/utils';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAControls';
+import { UChatLogo } from './UChatLogo';
 
 interface SidebarProps {
   sessionUser: SessionUser;
@@ -188,18 +189,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Brand Emblem */}
           <div
             title={realtimeConnected ? 'UChat Web (Realtime connected)' : 'UChat Web (Reconnecting…)'}
-            className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B2416] text-[#25D366] ring-1 ring-[#25D366]/25"
+            className="mb-2 flex h-10 w-10 items-center justify-center"
           >
-            <svg viewBox="0 0 32 32" className="h-5 w-5" fill="none">
-              <path
-                d="M16 4C9.4 4 4 9 4 15.2c0 2.4.8 4.7 2.2 6.5L4.8 27.5l5.9-1.5c1.6.9 3.5 1.3 5.3 1.3 6.6 0 12-5 12-11.2S22.6 4 16 4z"
-                fill="currentColor"
-              />
-              <path
-                d="M11.8 11.2v5.4c0 2.3 1.9 4.2 4.2 4.2s4.2-1.9 4.2-4.2v-5.4h-2.5v5.4c0 .95-.75 1.7-1.7 1.7s-1.7-.75-1.7-1.7v-5.4h-2.5z"
-                fill="#0B2416"
-              />
-            </svg>
+            <UChatLogo className="h-10 w-10" />
           </div>
 
           <button
