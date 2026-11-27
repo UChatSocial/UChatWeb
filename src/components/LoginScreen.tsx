@@ -20,12 +20,17 @@ interface LoginScreenProps {
   revokedNotice?: string | null;
 }
 
+interface QrMatrixData {
+  size: number;
+  path: string;
+}
+
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onAuthenticated,
   revokedNotice,
 }) => {
   const [qrSession, setQrSession] = useState<QrSession | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrMatrix, setQrMatrix] = useState<QrMatrixData | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(120);
   const [qrLoading, setQrLoading] = useState<boolean>(false);
   const [qrError, setQrError] = useState<string | null>(null);
@@ -57,20 +62,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         session.device_name || deviceName
       )}&platform=${encodeURIComponent(session.platform || platform)}`;
 
-      const dataUrl = await QRCode.toDataURL(linkUri, {
-        width: 280,
-        margin: 2,
-        errorCorrectionLevel: 'M',
-        color: {
-          dark: '#071B10',
-          light: '#FFFFFF',
-        },
-      });
+      const qr = QRCode.create(linkUri, { errorCorrectionLevel: 'H' });
+      const moduleCount = qr.modules.size;
+      const data = qr.modules.data;
+      const margin = 2;
+      const parts: string[] = [];
+
+      for (let row = 0; row < moduleCount; row++) {
+        for (let col = 0; col < moduleCount; col++) {
+          if (data[row * moduleCount + col]) {
+            parts.push(`M${col + margin},${row + margin}h1v1h-1z`);
+          }
+        }
+      }
 
       if (!mountedRef.current) return;
 
       setQrSession(session);
-      setQrDataUrl(dataUrl);
+      setQrMatrix({
+        size: moduleCount + margin * 2,
+        path: parts.join(''),
+      });
 
       let initialSeconds = 120;
       if (session.expires_at) {
@@ -255,14 +267,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <div className="mt-10 border-t border-[#1A2B21] pt-6">
                   <div className="flex items-center gap-2 text-xs text-[#7F9A8A]">
                     <ShieldCheck className="h-4 w-4 shrink-0 text-[#25D366]" />
-                    <span>Session token stays in memory · Revocable anytime from Android</span>
+                    <span>Encrypted local session · Revocable anytime from Android</span>
                   </div>
                 </div>
               </div>
 
               {/* Right QR Code Column */}
               <div className="flex flex-col items-center justify-center border-t border-[#1A2B21] pt-8 md:col-span-5 md:border-t-0 md:border-l md:pt-0 md:pl-10">
-                <div className="relative flex h-64 w-64 items-center justify-center rounded-2xl bg-white p-3.5 shadow-xl">
+                <div
+                  onContextMenu={(e) => e.preventDefault()}
+                  onDragStart={(e) => e.preventDefault()}
+                  draggable={false}
+                  className="qr-no-save relative flex h-64 w-64 items-center justify-center overflow-hidden rounded-2xl bg-white p-3.5 shadow-xl"
+                >
                   {!configured ? (
                     <div className="flex flex-col items-center justify-center px-4 text-center text-[#0B2416]">
                       <Smartphone className="h-10 w-10 text-[#0B2416]/50" />
@@ -271,7 +288,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         Configure VITE_SUPABASE_URL &amp; VITE_SUPABASE_ANON_KEY
                       </p>
                     </div>
-                  ) : qrLoading && !qrDataUrl ? (
+                  ) : qrLoading && !qrMatrix ? (
                     <div className="flex flex-col items-center gap-2 text-[#0B2416]">
                       <Loader2 className="h-8 w-8 animate-spin text-[#0B2416]" />
                       <span className="text-xs font-medium">Generating QR…</span>
@@ -289,13 +306,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         Retry
                       </button>
                     </div>
-                  ) : qrDataUrl ? (
+                  ) : qrMatrix ? (
                     <>
-                      <img
-                        src={qrDataUrl}
-                        alt="UChat Android device linking QR code"
-                        className="h-full w-full rounded-lg object-contain"
-                      />
+                      <svg
+                        viewBox={`0 0 ${qrMatrix.size} ${qrMatrix.size}`}
+                        shapeRendering="crispEdges"
+                        aria-label="UChat Android device linking QR code"
+                        role="img"
+                        className="pointer-events-none h-full w-full select-none"
+                      >
+                        <rect width={qrMatrix.size} height={qrMatrix.size} fill="#FFFFFF" />
+                        <path d={qrMatrix.path} fill="#071B10" />
+                      </svg>
+
+                      {/* Official UChat U Logo centered in the QR code */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute flex items-center justify-center rounded-[14px] bg-white p-1.5 shadow-sm"
+                      >
+                        <UChatLogo className="h-11 w-11" />
+                      </div>
+
                       {qrLoading && (
                         <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-white/80">
                           <Loader2 className="h-7 w-7 animate-spin text-[#0B2416]" />

@@ -1242,7 +1242,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
             </button>
             <div className="mt-12 flex items-center gap-2 text-xs text-[#617E6D]">
               <Lock className="h-3.5 w-3.5" />
-              <span>Local-first IndexedDB cache · In-memory session token</span>
+              <span>Local-first IndexedDB cache · Encrypted persistent session</span>
             </div>
           </div>
         )}

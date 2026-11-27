@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import type { SessionUser } from './types/uchat';
-import { setSessionToken } from './lib/supabaseApi';
+import { setSessionToken, validateSession } from './lib/supabaseApi';
+import {
+  clearPersistedSession,
+  loadPersistedSession,
+  savePersistedSession,
+} from './lib/sessionVault';
 import { LoginScreen } from './components/LoginScreen';
 import { Workspace } from './components/Workspace';
 import { OfflineIndicator } from './components/PWAControls';
 import { MobileUnsupportedScreen } from './components/MobileUnsupportedScreen';
+import { UChatLogo } from './components/UChatLogo';
 
 const DESKTOP_MIN_WIDTH = 900;
 
@@ -14,8 +21,8 @@ function checkIsDesktopView(): boolean {
 }
 
 export default function App() {
-  // Strictly in-memory session state — never persisted to localStorage or sessionStorage.
   const [sessionUser, setSessionUser] = useState<SessionUser | null>(null);
+  const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
   const [isDesktopView, setIsDesktopView] = useState<boolean>(checkIsDesktopView);
 
@@ -32,22 +39,77 @@ export default function App() {
     };
   }, []);
 
+  // Restore encrypted persistent session across browser refreshes and restarts
+  useEffect(() => {
+    let active = true;
+
+    async function restore() {
+      try {
+        const saved = await loadPersistedSession();
+        if (!active) return;
+        if (!saved) {
+          setRestoringSession(false);
+          return;
+        }
+
+        setSessionToken(saved.session_token);
+        const valid = await validateSession();
+        if (!active) return;
+
+        if (valid) {
+          setSessionUser(saved);
+        } else {
+          setSessionToken(null);
+          await clearPersistedSession();
+          setRevokedNotice(
+            'Your previous web session was revoked from UChat Android Linked Devices.'
+          );
+        }
+      } catch {
+        // Keep unauthenticated on unexpected restore failure
+      } finally {
+        if (active) {
+          setRestoringSession(false);
+        }
+      }
+    }
+
+    restore();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleAuthenticated = (user: SessionUser) => {
     setSessionToken(user.session_token);
     setRevokedNotice(null);
     setSessionUser(user);
+    void savePersistedSession(user);
   };
 
   const handleSessionEnded = (reason?: string) => {
     setSessionToken(null);
     setSessionUser(null);
     setRevokedNotice(reason ?? null);
+    void clearPersistedSession();
   };
 
   if (!isDesktopView) {
     return (
       <div className="h-full w-full overflow-hidden bg-[#08100C] text-[#E9F2EC]">
         <MobileUnsupportedScreen />
+      </div>
+    );
+  }
+
+  if (restoringSession) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#08100C] text-[#E9F2EC]">
+        <UChatLogo className="h-16 w-16 shadow-xl shadow-black/40" />
+        <div className="flex items-center gap-2 text-xs text-[#8AA796]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#25D366]" />
+          <span>Restoring your UChat session…</span>
+        </div>
       </div>
     );
   }

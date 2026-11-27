@@ -37,6 +37,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.qr-no-save {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
 /* Subtle dark-emerald chat canvas pattern */
 .uchat-canvas-bg {
   background-color: #09120e;
