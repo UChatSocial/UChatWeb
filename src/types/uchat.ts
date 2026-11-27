@@ -186,3 +186,15 @@ export interface RealtimeTableEvent {
   oldRecord?: Record<string, unknown>;
   payload?: Record<string, unknown>;
 }
+
+export interface HistorySyncBatchPayload {
+  conversations?: Conversation[];
+  messages?: Message[];
+}
+
+export interface HistorySyncBatch {
+  id: string;
+  batch_index?: number | null;
+  total_batches?: number | null;
+  payload: HistorySyncBatchPayload | string | null;
+}

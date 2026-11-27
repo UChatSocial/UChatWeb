@@ -34,6 +34,7 @@ import {
   getConversationAvatar,
   getConversationDisplayName,
   getPeerUid,
+  isSafeImageDataUrl,
   isSafeMediaUrl,
   isTypingActive,
 } from '../lib/utils';
@@ -188,8 +189,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       messages.filter(
         (m) =>
           !m.deleted &&
-          (m.message_type === 'image' || m.message_type === 'video') &&
-          isSafeMediaUrl(m.media_url)
+          (isSafeImageDataUrl(m.media_url) ||
+            ((m.message_type === 'image' || m.message_type === 'video') &&
+              isSafeMediaUrl(m.media_url)))
       ),
     [messages]
   );
@@ -790,27 +792,33 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <p className="text-xs text-[#607C6B]">No photos or videos shared yet.</p>
               ) : (
                 <div className="grid grid-cols-3 gap-1.5">
-                  {sharedMedia.slice(-9).reverse().map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => m.message_type === 'image' && setLightbox({ url: m.media_url!, caption: m.text })}
-                      className="aspect-square overflow-hidden rounded-lg bg-[#14231B]"
-                    >
-                      {m.message_type === 'image' ? (
-                        <img
-                          src={m.media_url!}
-                          alt={m.media_name || 'Shared photo'}
-                          referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-[#25D366]">
-                          <Video className="h-5 w-5" />
-                        </div>
-                      )}
-                    </button>
-                  ))}
+                  {sharedMedia.slice(-9).reverse().map((m) => {
+                    const isImageItem =
+                      m.message_type === 'image' || isSafeImageDataUrl(m.media_url);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          isImageItem && setLightbox({ url: m.media_url!, caption: m.text })
+                        }
+                        className="aspect-square overflow-hidden rounded-lg bg-[#14231B]"
+                      >
+                        {isImageItem ? (
+                          <img
+                            src={m.media_url!}
+                            alt={m.media_name || 'Shared photo'}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-[#25D366]">
+                            <Video className="h-5 w-5" />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { Loader2, Lock } from 'lucide-react';
 import type {
   CallRecord,
   Channel,
   ChannelPost,
   ChatPref,
   Conversation,
+  HistorySyncBatchPayload,
   Message,
   MessageType,
   Profile,
@@ -54,6 +55,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
 
   const [calls, setCalls] = useState<CallRecord[]>([]);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [historySyncBanner, setHistorySyncBanner] = useState<{
+    active: boolean;
+    batchIndex?: number;
+    totalBatches?: number;
+  }>({ active: false });
 
   // Modals
   const [showNewChat, setShowNewChat] = useState(false);
@@ -68,6 +74,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
   const conversationsRef = useRef<Conversation[]>([]);
   const lastTypingSentRef = useRef<number>(0);
   const clearTypingTimerRef = useRef<number | null>(null);
+  const historySyncInFlightRef = useRef<boolean>(false);
+  const historySyncPendingRef = useRef<boolean>(false);
+  const historyBannerTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     selectedConvRef.current = selectedConversationId;
@@ -326,6 +335,200 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
     [myUid]
   );
 
+  // Pull, merge into IndexedDB + live UI, and ACK phone history sync batches
+  const pullHistorySyncBatches = useCallback(async () => {
+    if (historySyncInFlightRef.current) {
+      historySyncPendingRef.current = true;
+      return;
+    }
+
+    historySyncInFlightRef.current = true;
+    try {
+      const batches = await api.pullHistorySyncBatches();
+      if (!batches || batches.length === 0) {
+        if (historyBannerTimerRef.current === null) {
+          setHistorySyncBanner((prev) => (prev.active ? { active: false } : prev));
+        }
+        return;
+      }
+
+      if (historyBannerTimerRef.current !== null) {
+        window.clearTimeout(historyBannerTimerRef.current);
+        historyBannerTimerRef.current = null;
+      }
+
+      const convMap = new Map<string, Conversation>();
+      const msgMap = new Map<string, Message>();
+      const batchIds: string[] = [];
+      let latestBatchIndex: number | undefined;
+      let latestTotalBatches: number | undefined;
+
+      for (const batch of batches) {
+        if (!batch || !batch.id) continue;
+        batchIds.push(batch.id);
+
+        if (typeof batch.batch_index === 'number') {
+          latestBatchIndex =
+            latestBatchIndex === undefined
+              ? batch.batch_index
+              : Math.max(latestBatchIndex, batch.batch_index);
+        }
+        if (typeof batch.total_batches === 'number') {
+          latestTotalBatches =
+            latestTotalBatches === undefined
+              ? batch.total_batches
+              : Math.max(latestTotalBatches, batch.total_batches);
+        }
+
+        let payloadObj: HistorySyncBatchPayload | null = null;
+        if (typeof batch.payload === 'string') {
+          try {
+            payloadObj = JSON.parse(batch.payload) as HistorySyncBatchPayload;
+          } catch {
+            payloadObj = null;
+          }
+        } else if (batch.payload && typeof batch.payload === 'object') {
+          payloadObj = batch.payload;
+        }
+
+        if (!payloadObj) continue;
+
+        if (Array.isArray(payloadObj.conversations)) {
+          for (const rawConv of payloadObj.conversations) {
+            if (!rawConv || !rawConv.id) continue;
+            const memberUids = Array.isArray(rawConv.member_uids)
+              ? rawConv.member_uids.includes(myUid)
+                ? rawConv.member_uids
+                : [...rawConv.member_uids, myUid]
+              : [myUid];
+            convMap.set(rawConv.id, {
+              ...rawConv,
+              member_uids: memberUids,
+              admin_uids: Array.isArray(rawConv.admin_uids) ? rawConv.admin_uids : [],
+            });
+          }
+        }
+
+        if (Array.isArray(payloadObj.messages)) {
+          for (const rawMsg of payloadObj.messages) {
+            if (!rawMsg || !rawMsg.id || !rawMsg.conversation_id) continue;
+            msgMap.set(rawMsg.id, {
+              ...rawMsg,
+              member_uids: Array.isArray(rawMsg.member_uids) ? rawMsg.member_uids : [],
+              delivered_to: Array.isArray(rawMsg.delivered_to) ? rawMsg.delivered_to : [],
+              read_by: Array.isArray(rawMsg.read_by) ? rawMsg.read_by : [],
+              starred_by: Array.isArray(rawMsg.starred_by) ? rawMsg.starred_by : [],
+              forwarded: Boolean(rawMsg.forwarded),
+              edited: Boolean(rawMsg.edited),
+              deleted: Boolean(rawMsg.deleted),
+              created_at: rawMsg.created_at || new Date().toISOString(),
+            });
+          }
+        }
+      }
+
+      setHistorySyncBanner({
+        active: true,
+        batchIndex: latestBatchIndex,
+        totalBatches: latestTotalBatches,
+      });
+
+      const mergedConvs = Array.from(convMap.values());
+      const mergedMsgs = Array.from(msgMap.values());
+
+      // 1. Save merged conversations & messages into IndexedDB first
+      await Promise.all([
+        mergedConvs.length > 0 ? localDb.putConversations(mergedConvs) : Promise.resolve(),
+        mergedMsgs.length > 0 ? localDb.putMessages(mergedMsgs) : Promise.resolve(),
+      ]);
+
+      // 2. Immediately ACK processed batch IDs so temporary chunks are deleted from Supabase
+      if (batchIds.length > 0) {
+        await api.ackHistorySyncBatches(batchIds).catch(() => {});
+      }
+
+      // 3. Update active chat list state immediately (deduplicated by id, sorted by last_message_at)
+      if (mergedConvs.length > 0) {
+        setConversations((prev) => {
+          const map = new Map<string, Conversation>();
+          for (const c of prev) map.set(c.id, c);
+          for (const c of mergedConvs) {
+            const existing = map.get(c.id);
+            if (!existing) {
+              map.set(c.id, c);
+            } else {
+              const existingTs = existing.last_message_at
+                ? new Date(existing.last_message_at).getTime()
+                : 0;
+              const incomingTs = c.last_message_at
+                ? new Date(c.last_message_at).getTime()
+                : 0;
+              map.set(
+                c.id,
+                incomingTs >= existingTs
+                  ? { ...existing, ...c }
+                  : { ...c, ...existing }
+              );
+            }
+          }
+          return Array.from(map.values()).sort((a, b) => {
+            const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+            const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+            return tb - ta;
+          });
+        });
+
+        const allUids = mergedConvs.flatMap((c) => c.member_uids || []);
+        ensureProfilesLoaded(allUids);
+      }
+
+      // 4. Update messagesByConv immediately (deduplicated by id, sorted ascending by created_at)
+      if (mergedMsgs.length > 0) {
+        const grouped = new Map<string, Message[]>();
+        for (const msg of mergedMsgs) {
+          const arr = grouped.get(msg.conversation_id) ?? [];
+          arr.push(msg);
+          grouped.set(msg.conversation_id, arr);
+        }
+
+        setMessagesByConv((prev) => {
+          const next = { ...prev };
+          for (const [convId, incoming] of grouped.entries()) {
+            const byId = new Map<string, Message>();
+            for (const existing of prev[convId] ?? []) byId.set(existing.id, existing);
+            for (const m of incoming) byId.set(m.id, m);
+            next[convId] = Array.from(byId.values()).sort(
+              (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+            );
+          }
+          return next;
+        });
+      }
+
+      const isFinalBatch =
+        typeof latestBatchIndex === 'number' &&
+        typeof latestTotalBatches === 'number' &&
+        latestTotalBatches > 0 &&
+        (latestBatchIndex >= latestTotalBatches || latestBatchIndex + 1 >= latestTotalBatches);
+
+      historyBannerTimerRef.current = window.setTimeout(
+        () => {
+          historyBannerTimerRef.current = null;
+          setHistorySyncBanner({ active: false });
+        },
+        isFinalBatch ? 1600 : 7500
+      );
+    } catch {
+      // Transient error: next 6s tick or Realtime broadcast will retry cleanly
+    } finally {
+      historySyncInFlightRef.current = false;
+      if (historySyncPendingRef.current) {
+        historySyncPendingRef.current = false;
+        void pullHistorySyncBatches();
+      }
+    }
+  }, [ensureProfilesLoaded, myUid]);
+
   // Initial Hydrate: Local-first IndexedDB -> Live Supabase -> Realtime Connect
   useEffect(() => {
     let active = true;
@@ -362,11 +565,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
         refreshConversationsAndPrefs(),
         refreshChannels(),
         refreshCalls(),
+        pullHistorySyncBatches(),
       ]);
       webrtc.syncCallsNow();
     }
 
     hydrate();
+
+    // Poll history sync batches every 6 seconds while logged in
+    const historyPollInterval = window.setInterval(() => {
+      void pullHistorySyncBatches();
+    }, 6000);
 
     // Connect Supabase Realtime WebSocket (`realtime:uchat-sync`)
     uchatRealtime.connect();
@@ -423,6 +632,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
         }
       }
 
+      if (t === 'history_sync_batches' || t === 'all') {
+        void pullHistorySyncBatches();
+      }
+
       if (t === 'calls') {
         refreshCalls();
       }
@@ -436,6 +649,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
 
     return () => {
       active = false;
+      window.clearInterval(historyPollInterval);
+      if (historyBannerTimerRef.current !== null) {
+        window.clearTimeout(historyBannerTimerRef.current);
+        historyBannerTimerRef.current = null;
+      }
       unsubStatus();
       unsubEvents();
       window.removeEventListener('beforeunload', handleBeforeUnload);
@@ -447,6 +665,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
     markConversationReadAndDelivered,
     myUid,
     notifyNewMessage,
+    pullHistorySyncBatches,
     refreshCalls,
     refreshChannels,
     refreshConversationsAndPrefs,
@@ -908,7 +1127,30 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
     (activeTab === 'channels' && Boolean(selectedChannel));
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[#08100C]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#08100C]">
+      {historySyncBanner.active && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-center gap-2 border-b border-[#1A3324] bg-[#0B2416] px-4 py-1.5 text-xs font-medium text-[#CBEAD6]"
+        >
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#25D366]" />
+          <span>Syncing older chats from your phone...</span>
+          {typeof historySyncBanner.totalBatches === 'number' &&
+            historySyncBanner.totalBatches > 1 &&
+            typeof historySyncBanner.batchIndex === 'number' && (
+              <span className="font-mono text-[11px] text-[#7EC89B] tabular-nums">
+                ·{' '}
+                {Math.min(
+                  historySyncBanner.totalBatches,
+                  historySyncBanner.batchIndex === 0 ? 1 : historySyncBanner.batchIndex
+                )}
+                /{historySyncBanner.totalBatches}
+              </span>
+            )}
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Left Sidebar (hidden on mobile when a conversation or channel is open) */}
       <div className={`${hasOpenRightPane ? 'hidden md:flex' : 'flex'} h-full w-full md:w-auto`}>
         <Sidebar
@@ -1005,6 +1247,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
           </div>
         )}
       </main>
+      </div>
 
       {/* Modals */}
       {showNewChat && (

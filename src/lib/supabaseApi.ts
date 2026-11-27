@@ -8,6 +8,7 @@ import type {
   ChatPref,
   Conversation,
   FollowedChannel,
+  HistorySyncBatch,
   Message,
   Profile,
   QrClaimResult,
@@ -205,6 +206,26 @@ export async function signOutSession(): Promise<void> {
   } finally {
     clearSessionToken();
   }
+}
+
+export async function pullHistorySyncBatches(): Promise<HistorySyncBatch[]> {
+  if (!inMemorySessionToken) return [];
+  const res = await rpc<HistorySyncBatch[] | HistorySyncBatch | null>(
+    'uchat_pull_history_sync_batches',
+    {},
+    { includeAuthToken: true }
+  );
+  if (!res) return [];
+  return Array.isArray(res) ? res : [res];
+}
+
+export async function ackHistorySyncBatches(batchIds: string[]): Promise<void> {
+  if (!inMemorySessionToken || batchIds.length === 0) return;
+  await rpc(
+    'uchat_ack_history_sync_batches',
+    { p_batch_ids: batchIds },
+    { includeAuthToken: true }
+  );
 }
 
 /* ===========================

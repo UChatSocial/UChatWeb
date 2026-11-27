@@ -40,6 +40,19 @@ export function generateUuid(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const SAFE_RASTER_DATA_IMAGE_REGEX =
+  /^data:image\/(png|jpe?g|gif|webp|avif|bmp)(;charset=[a-z0-9-]+)?;base64,[a-z0-9+/=\s]+$/i;
+
+/**
+ * Safely validates raster `data:image/` URLs (explicitly blocking SVG/HTML/script data URIs).
+ */
+export function isSafeImageDataUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed.toLowerCase().startsWith('data:image/')) return false;
+  return SAFE_RASTER_DATA_IMAGE_REGEX.test(trimmed);
+}
+
 /**
  * Validates media/avatar URLs so javascript:, vbscript:, or unsafe data: URIs are never rendered.
  */

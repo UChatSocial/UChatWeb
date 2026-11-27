@@ -19,6 +19,7 @@ import type { Message } from '../types/uchat';
 import {
   formatMessageTime,
   isSafeExternalUrl,
+  isSafeImageDataUrl,
   isSafeMediaUrl,
   normalizeReactions,
 } from '../lib/utils';
@@ -85,6 +86,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   const otherDelivered = (message.delivered_to || []).some((uid) => uid !== myUserId);
   const otherRead = (message.read_by || []).some((uid) => uid !== myUserId);
+  const hasInlineDataImage = isSafeImageDataUrl(message.media_url);
+  const showImagePreview =
+    hasInlineDataImage || (message.message_type === 'image' && isSafeMediaUrl(message.media_url));
 
   const handleCopy = () => {
     if (message.text) {
@@ -247,14 +251,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <p className="italic text-[#88A393]">This message was deleted</p>
           ) : (
             <div className="space-y-1.5">
-              {message.message_type === 'image' && isSafeMediaUrl(message.media_url) && (
+              {showImagePreview && message.media_url && (
                 <button
                   type="button"
                   onClick={() => onOpenImage(message.media_url!, message.text)}
                   className="block overflow-hidden rounded-xl"
                 >
                   <img
-                    src={message.media_url!}
+                    src={message.media_url}
                     alt={message.media_name || 'Image attachment'}
                     referrerPolicy="no-referrer"
                     className="max-h-80 w-full rounded-xl object-cover transition-transform duration-200 hover:scale-[1.01]"
@@ -262,7 +266,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 </button>
               )}
 
-              {message.message_type === 'video' && isSafeMediaUrl(message.media_url) && (
+              {!hasInlineDataImage && message.message_type === 'video' && isSafeMediaUrl(message.media_url) && (
                 <video
                   src={message.media_url!}
                   controls
@@ -272,7 +276,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 />
               )}
 
-              {(message.message_type === 'voice' || message.message_type === 'audio') && (
+              {!hasInlineDataImage && (message.message_type === 'voice' || message.message_type === 'audio') && (
                 <VoiceMessagePlayer
                   src={message.media_url}
                   durationSec={message.media_duration_sec}
@@ -281,7 +285,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 />
               )}
 
-              {message.message_type === 'document' && (
+              {!hasInlineDataImage && message.message_type === 'document' && (
                 <div className="flex items-center gap-3 rounded-xl bg-black/20 p-2.5">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#1C3628] text-[#25D366]">
                     <FileText className="h-5 w-5" />

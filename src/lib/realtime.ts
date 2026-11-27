@@ -16,6 +16,7 @@ const WATCHED_TABLES = [
   'channels',
   'channel_posts',
   'followed_channels',
+  'history_sync_batches',
 ];
 
 class UChatRealtimeClient {
