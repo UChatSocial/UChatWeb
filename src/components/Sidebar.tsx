@@ -6,6 +6,7 @@ import {
   LogOut,
   MessageSquare,
   MessageSquarePlus,
+  Moon,
   Phone,
   PhoneIncoming,
   PhoneMissed,
@@ -15,6 +16,7 @@ import {
   Radio,
   Search,
   Settings,
+  Sun,
   Video,
   X,
 } from 'lucide-react';
@@ -38,6 +40,7 @@ import {
   getPeerUid,
   isTypingActive,
 } from '../lib/utils';
+import type { ThemeMode } from '../hooks/useTheme';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAControls';
 import { UChatLogo } from './UChatLogo';
@@ -64,6 +67,8 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onSignOut: () => void;
   realtimeConnected: boolean;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
 }
 
 const CHAT_FILTERS: Array<{ id: ChatFilter; label: string }> = [
@@ -96,6 +101,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   onSignOut,
   realtimeConnected,
+  theme,
+  onToggleTheme,
 }) => {
   const [search, setSearch] = useState('');
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
@@ -179,11 +186,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [calls, profilesById, search, sessionUser.user_id]);
 
   return (
-    <div className="flex h-full w-full shrink-0 border-r border-[#192A21] bg-[#0B140F] md:w-[400px] lg:w-[430px]">
+    <div className="flex h-full w-full shrink-0 border-r border-[#DCE6E0] bg-white md:w-[400px] lg:w-[430px] dark:border-[#192A21] dark:bg-[#0B140F]">
       {/* Left Narrow Navigation Rail */}
       <nav
         aria-label="Primary sections"
-        className="flex w-15 shrink-0 flex-col items-center justify-between border-r border-[#17261E] bg-[#09110D] py-3.5"
+        className="flex w-15 shrink-0 flex-col items-center justify-between border-r border-[#E2EBE5] bg-[#F5F9F6] py-3.5 dark:border-[#17261E] dark:bg-[#09110D]"
       >
         <div className="flex flex-col items-center gap-2">
           {/* Brand Emblem */}
@@ -200,8 +207,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title="Chats"
             className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
               activeTab === 'chats'
-                ? 'bg-[#143020] text-[#25D366]'
-                : 'text-[#84A190] hover:bg-[#14231B] hover:text-white'
+                ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#143020] dark:text-[#25D366]'
+                : 'text-[#5A7566] hover:bg-[#E8F1EC] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#14231B] dark:hover:text-white'
             }`}
           >
             <MessageSquare className="h-5 w-5" />
@@ -218,8 +225,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title="Channels"
             className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
               activeTab === 'channels'
-                ? 'bg-[#143020] text-[#25D366]'
-                : 'text-[#84A190] hover:bg-[#14231B] hover:text-white'
+                ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#143020] dark:text-[#25D366]'
+                : 'text-[#5A7566] hover:bg-[#E8F1EC] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#14231B] dark:hover:text-white'
             }`}
           >
             <Radio className="h-5 w-5" />
@@ -231,8 +238,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title="Calls"
             className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
               activeTab === 'calls'
-                ? 'bg-[#143020] text-[#25D366]'
-                : 'text-[#84A190] hover:bg-[#14231B] hover:text-white'
+                ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#143020] dark:text-[#25D366]'
+                : 'text-[#5A7566] hover:bg-[#E8F1EC] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#14231B] dark:hover:text-white'
             }`}
           >
             <Phone className="h-5 w-5" />
@@ -244,9 +251,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             type="button"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5A7566] transition-colors hover:bg-[#E8F1EC] hover:text-[#0E7A3E] dark:text-[#84A190] dark:hover:bg-[#14231B] dark:hover:text-[#25D366]"
+          >
+            {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenSettings}
             title="Profile & Settings"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#84A190] transition-colors hover:bg-[#14231B] hover:text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5A7566] transition-colors hover:bg-[#E8F1EC] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#14231B] dark:hover:text-white"
           >
             <Settings className="h-5 w-5" />
           </button>
@@ -255,7 +272,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onSignOut}
             title="Log out"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#84A190] transition-colors hover:bg-red-950/50 hover:text-red-400"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5A7566] transition-colors hover:bg-red-50 hover:text-red-600 dark:text-[#84A190] dark:hover:bg-red-950/50 dark:hover:text-red-400"
           >
             <LogOut className="h-4.5 w-4.5" />
           </button>
@@ -280,7 +297,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Header */}
         <div className="flex h-16 shrink-0 items-center justify-between px-4">
-          <h1 className="text-lg font-bold tracking-tight text-white">
+          <h1 className="text-lg font-bold tracking-tight text-[#0D2016] dark:text-white">
             {activeTab === 'chats' ? 'Chats' : activeTab === 'channels' ? 'Channels' : 'Calls'}
           </h1>
 
@@ -290,7 +307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onOpenNewChat}
                 title="New chat or group"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9AB5A4] transition-colors hover:bg-[#16281E] hover:text-[#25D366]"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#4E6B5A] transition-colors hover:bg-[#E9F5EE] hover:text-[#0E7A3E] dark:text-[#9AB5A4] dark:hover:bg-[#16281E] dark:hover:text-[#25D366]"
               >
                 <MessageSquarePlus className="h-5 w-5" />
               </button>
@@ -300,7 +317,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onOpenCreateChannel}
                 title="Create channel"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#9AB5A4] transition-colors hover:bg-[#16281E] hover:text-[#25D366]"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#4E6B5A] transition-colors hover:bg-[#E9F5EE] hover:text-[#0E7A3E] dark:text-[#9AB5A4] dark:hover:bg-[#16281E] dark:hover:text-[#25D366]"
               >
                 <Plus className="h-5 w-5" />
               </button>
@@ -310,7 +327,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Search Input */}
         <div className="px-3.5 pb-2.5">
-          <div className="flex items-center gap-2.5 rounded-xl border border-[#1B2E23] bg-[#101C15] px-3 py-2 focus-within:border-[#25D366]/55">
+          <div className="flex items-center gap-2.5 rounded-xl border border-[#DCE6E0] bg-[#F4F8F5] px-3 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1B2E23] dark:bg-[#101C15] dark:focus-within:border-[#25D366]/55 dark:focus-within:bg-[#101C15]">
             <Search className="h-4 w-4 shrink-0 text-[#688574]" />
             <input
               type="text"
@@ -323,13 +340,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? 'Search channels'
                   : 'Search call history'
               }
-              className="flex-1 bg-transparent text-xs text-white placeholder-[#5F7C6B] focus:outline-none"
+              className="flex-1 bg-transparent text-xs text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#5F7C6B]"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch('')}
-                className="text-[#6E8B7A] hover:text-white"
+                className="text-[#6E8B7A] hover:text-[#0D2016] dark:hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -349,8 +366,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onClick={() => setChatFilter(f.id)}
                   className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? 'bg-[#133321] text-[#25D366]'
-                      : 'bg-[#101B15] text-[#8AA796] hover:bg-[#16261D] hover:text-white'
+                      ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#133321] dark:text-[#25D366]'
+                      : 'bg-[#F2F6F4] text-[#4E6B5A] hover:bg-[#E7F0EB] hover:text-[#0D2016] dark:bg-[#101B15] dark:text-[#8AA796] dark:hover:bg-[#16261D] dark:hover:text-white'
                   }`}
                 >
                   {f.label}
@@ -366,11 +383,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <>
               {filteredConversations.length === 0 ? (
                 <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-                  <MessageSquare className="h-8 w-8 text-[#25D366]/45" />
-                  <p className="mt-3 text-sm font-medium text-[#CFE2D6]">
+                  <MessageSquare className="h-8 w-8 text-[#118746]/50 dark:text-[#25D366]/45" />
+                  <p className="mt-3 text-sm font-medium text-[#1E3628] dark:text-[#CFE2D6]">
                     {search || chatFilter !== 'all' ? 'No matching chats' : 'No conversations yet'}
                   </p>
-                  <p className="mt-1 text-xs text-[#6F8B7A]">
+                  <p className="mt-1 text-xs text-[#5B7566] dark:text-[#6F8B7A]">
                     Start a new conversation by searching for any @username on UChat.
                   </p>
                   <button
@@ -402,8 +419,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={() => onSelectConversation(conv.id)}
                         className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
                           selected
-                            ? 'bg-[#142B1E]'
-                            : 'hover:bg-[#111E17]'
+                            ? 'bg-[#E6F5EC] dark:bg-[#142B1E]'
+                            : 'hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]'
                         }`}
                       >
                         <Avatar
@@ -416,12 +433,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-sm font-semibold text-white">
+                            <span className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">
                               {name}
                             </span>
                             <span
                               className={`shrink-0 font-mono text-[11px] tabular-nums ${
-                                unread > 0 ? 'font-semibold text-[#25D366]' : 'text-[#73907E]'
+                                unread > 0
+                                  ? 'font-semibold text-[#118746] dark:text-[#25D366]'
+                                  : 'text-[#5E7A6A] dark:text-[#73907E]'
                               }`}
                             >
                               {formatConversationListTime(conv.last_message_at)}
@@ -431,15 +450,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1 text-xs">
                               {typing ? (
-                                <span className="truncate font-medium text-[#25D366]">
+                                <span className="truncate font-medium text-[#118746] dark:text-[#25D366]">
                                   typing…
                                 </span>
                               ) : (
                                 <>
                                   {lastFromMe && (
-                                    <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#7EA08C]" />
+                                    <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#5B7C68] dark:text-[#7EA08C]" />
                                   )}
-                                  <span className="truncate text-[#8AA796]">
+                                  <span className="truncate text-[#547060] dark:text-[#8AA796]">
                                     {getLastMessagePreview(conv)}
                                   </span>
                                 </>
@@ -448,7 +467,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                             <div className="flex shrink-0 items-center gap-1.5">
                               {pref?.muted && <BellOff className="h-3.5 w-3.5 text-[#698675]" />}
-                              {pref?.pinned && <Pin className="h-3.5 w-3.5 text-[#25D366]/80" />}
+                              {pref?.pinned && (
+                                <Pin className="h-3.5 w-3.5 text-[#118746]/80 dark:text-[#25D366]/80" />
+                              )}
                               {unread > 0 && (
                                 <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#25D366] px-1.5 font-mono text-[11px] font-bold text-[#061A0E] tabular-nums">
                                   {unread > 99 ? '99+' : unread}
@@ -468,9 +489,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {activeTab === 'channels' && (
             <div className="space-y-5 px-1">
               <div>
-                <div className="mb-1.5 px-2 text-xs font-medium text-[#799684]">Following</div>
+                <div className="mb-1.5 px-2 text-xs font-medium text-[#547060] dark:text-[#799684]">Following</div>
                 {followedChannels.length === 0 ? (
-                  <p className="px-2 py-3 text-xs text-[#607B6A]">
+                  <p className="px-2 py-3 text-xs text-[#64806F] dark:text-[#607B6A]">
                     You aren’t following any channels yet.
                   </p>
                 ) : (
@@ -481,13 +502,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         type="button"
                         onClick={() => onSelectChannel(ch.id)}
                         className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
-                          selectedChannelId === ch.id ? 'bg-[#142B1E]' : 'hover:bg-[#111E17]'
+                          selectedChannelId === ch.id
+                            ? 'bg-[#E6F5EC] dark:bg-[#142B1E]'
+                            : 'hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]'
                         }`}
                       >
                         <Avatar src={ch.avatar_url} name={ch.name} seed={ch.id} size="md" />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-white">{ch.name}</div>
-                          <div className="truncate text-xs text-[#85A291]">
+                          <div className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">{ch.name}</div>
+                          <div className="truncate text-xs text-[#547060] dark:text-[#85A291]">
                             {ch.description || 'Broadcast channel'}
                           </div>
                         </div>
@@ -498,16 +521,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
 
               <div>
-                <div className="mb-1.5 px-2 text-xs font-medium text-[#799684]">Discover</div>
+                <div className="mb-1.5 px-2 text-xs font-medium text-[#547060] dark:text-[#799684]">Discover</div>
                 {discoverChannels.length === 0 ? (
-                  <p className="px-2 py-3 text-xs text-[#607B6A]">No other channels found.</p>
+                  <p className="px-2 py-3 text-xs text-[#64806F] dark:text-[#607B6A]">No other channels found.</p>
                 ) : (
                   <div className="space-y-1">
                     {discoverChannels.map((ch) => (
                       <div
                         key={ch.id}
                         className={`flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 transition-colors ${
-                          selectedChannelId === ch.id ? 'bg-[#142B1E]' : 'hover:bg-[#111E17]'
+                          selectedChannelId === ch.id
+                            ? 'bg-[#E6F5EC] dark:bg-[#142B1E]'
+                            : 'hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]'
                         }`}
                       >
                         <button
@@ -517,8 +542,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         >
                           <Avatar src={ch.avatar_url} name={ch.name} seed={ch.id} size="sm" />
                           <div className="min-w-0">
-                            <div className="truncate text-sm font-medium text-white">{ch.name}</div>
-                            <div className="truncate text-xs text-[#7D9A89]">
+                            <div className="truncate text-sm font-medium text-[#0D2016] dark:text-white">{ch.name}</div>
+                            <div className="truncate text-xs text-[#547060] dark:text-[#7D9A89]">
                               {ch.description || 'Public channel'}
                             </div>
                           </div>
@@ -526,7 +551,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <button
                           type="button"
                           onClick={() => onToggleFollowChannel(ch)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#25D366]/40 bg-[#0F2A1B] px-2.5 py-1 text-xs font-semibold text-[#25D366] hover:bg-[#163B26]"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#118746]/35 bg-[#E6F6EC] px-2.5 py-1 text-xs font-semibold text-[#0E7A3E] hover:bg-[#D4EEDF] dark:border-[#25D366]/40 dark:bg-[#0F2A1B] dark:text-[#25D366] dark:hover:bg-[#163B26]"
                         >
                           {followedChannelIds.has(ch.id) ? (
                             <>
@@ -549,9 +574,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <>
               {filteredCalls.length === 0 ? (
                 <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-                  <Phone className="h-8 w-8 text-[#25D366]/45" />
-                  <p className="mt-3 text-sm font-medium text-[#CFE2D6]">No recent calls</p>
-                  <p className="mt-1 text-xs text-[#6F8B7A]">
+                  <Phone className="h-8 w-8 text-[#118746]/50 dark:text-[#25D366]/45" />
+                  <p className="mt-3 text-sm font-medium text-[#1E3628] dark:text-[#CFE2D6]">No recent calls</p>
+                  <p className="mt-1 text-xs text-[#5B7566] dark:text-[#6F8B7A]">
                     Start a WebRTC audio or video call from any direct conversation.
                   </p>
                 </div>
@@ -568,21 +593,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return (
                       <div
                         key={call.id}
-                        className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 hover:bg-[#111E17]"
+                        className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]"
                       >
                         <div className="flex min-w-0 items-center gap-3">
                           <Avatar src={peer?.avatar_url} name={name} seed={peerId} size="md" />
                           <div className="min-w-0">
-                            <div className={`truncate text-sm font-semibold ${isMissed ? 'text-red-400' : 'text-white'}`}>
+                            <div
+                              className={`truncate text-sm font-semibold ${
+                                isMissed ? 'text-red-600 dark:text-red-400' : 'text-[#0D2016] dark:text-white'
+                              }`}
+                            >
                               {name}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#82A08E]">
+                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#547060] dark:text-[#82A08E]">
                               {isMissed ? (
-                                <PhoneMissed className="h-3.5 w-3.5 text-red-400" />
+                                <PhoneMissed className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />
                               ) : isOutgoing ? (
-                                <PhoneOutgoing className="h-3.5 w-3.5 text-[#25D366]" />
+                                <PhoneOutgoing className="h-3.5 w-3.5 text-[#118746] dark:text-[#25D366]" />
                               ) : (
-                                <PhoneIncoming className="h-3.5 w-3.5 text-[#25D366]" />
+                                <PhoneIncoming className="h-3.5 w-3.5 text-[#118746] dark:text-[#25D366]" />
                               )}
                               <span>
                                 {call.call_type === 'video' ? 'Video' : 'Voice'}
@@ -601,7 +630,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             type="button"
                             onClick={() => onStartCall(peerId, 'audio')}
                             title="Voice call"
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8AA796] hover:bg-[#192D22] hover:text-[#25D366]"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
                           >
                             <Phone className="h-4 w-4" />
                           </button>
@@ -609,7 +638,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             type="button"
                             onClick={() => onStartCall(peerId, 'video')}
                             title="Video call"
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8AA796] hover:bg-[#192D22] hover:text-[#25D366]"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
                           >
                             <Video className="h-4 w-4" />
                           </button>

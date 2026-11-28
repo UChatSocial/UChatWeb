@@ -187,13 +187,13 @@ export function getInitials(name: string | null | undefined): string {
 }
 
 const AVATAR_PALETTE = [
-  'bg-[#133A25] text-[#7CF0A8]',
-  'bg-[#17362D] text-[#6EE7B7]',
-  'bg-[#1D3528] text-[#86EFAC]',
-  'bg-[#153138] text-[#67E8F9]',
-  'bg-[#2A3321] text-[#BEF264]',
-  'bg-[#2C2C3B] text-[#C4B5FD]',
-  'bg-[#382A22] text-[#FDBA74]',
+  'bg-emerald-100 text-emerald-800 dark:bg-[#133A25] dark:text-[#7CF0A8]',
+  'bg-teal-100 text-teal-800 dark:bg-[#17362D] dark:text-[#6EE7B7]',
+  'bg-green-100 text-green-800 dark:bg-[#1D3528] dark:text-[#86EFAC]',
+  'bg-cyan-100 text-cyan-800 dark:bg-[#153138] dark:text-[#67E8F9]',
+  'bg-lime-100 text-lime-800 dark:bg-[#2A3321] dark:text-[#BEF264]',
+  'bg-violet-100 text-violet-800 dark:bg-[#2C2C3B] dark:text-[#C4B5FD]',
+  'bg-amber-100 text-amber-800 dark:bg-[#382A22] dark:text-[#FDBA74]',
 ];
 
 export function getAvatarColorClass(seed: string): string {

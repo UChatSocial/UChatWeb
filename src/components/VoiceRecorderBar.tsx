@@ -160,12 +160,12 @@ export const VoiceRecorderBar: React.FC<VoiceRecorderBarProps> = ({
 
   if (error) {
     return (
-      <div className="flex flex-1 items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-950/30 px-4 py-2.5 text-xs text-red-200">
+      <div className="flex flex-1 items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-800 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-200">
         <span>{error}</span>
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg bg-red-900/50 px-3 py-1 font-medium text-white hover:bg-red-800"
+          className="rounded-lg bg-red-600 px-3 py-1 font-medium text-white hover:bg-red-700 dark:bg-red-900/50 dark:hover:bg-red-800"
         >
           Close
         </button>
@@ -174,20 +174,20 @@ export const VoiceRecorderBar: React.FC<VoiceRecorderBarProps> = ({
   }
 
   return (
-    <div className="flex flex-1 items-center gap-3 rounded-xl border border-[#25D366]/35 bg-[#0C1D14] px-3 py-2">
+    <div className="flex flex-1 items-center gap-3 rounded-xl border border-[#118746]/35 bg-[#EEF8F2] px-3 py-2 dark:border-[#25D366]/35 dark:bg-[#0C1D14]">
       <button
         type="button"
         onClick={onCancel}
         disabled={sending}
         title="Discard recording"
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-red-400 transition-colors hover:bg-red-950/50 hover:text-red-300"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-100 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
       >
         <Trash2 className="h-4 w-4" />
       </button>
 
       <div className="flex items-center gap-2">
         <span className="h-2.5 w-2.5 rounded-full bg-red-500" aria-hidden="true" />
-        <span className="font-mono text-xs font-medium text-white tabular-nums">
+        <span className="font-mono text-xs font-medium text-[#0D2016] tabular-nums dark:text-white">
           {formatDuration(seconds)}
         </span>
       </div>
@@ -197,7 +197,7 @@ export const VoiceRecorderBar: React.FC<VoiceRecorderBarProps> = ({
           <span
             key={i}
             style={{ height: `${Math.max(18, Math.round(lv * 100))}%` }}
-            className="w-[3px] flex-1 rounded-full bg-[#25D366]/80 transition-all duration-100"
+            className="w-[3px] flex-1 rounded-full bg-[#118746]/80 transition-all duration-100 dark:bg-[#25D366]/80"
           />
         ))}
       </div>

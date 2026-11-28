@@ -99,8 +99,8 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
         aria-label={playing ? 'Pause voice message' : 'Play voice message'}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           isOwn
-            ? 'bg-[#25D366] text-[#071A0F] hover:bg-[#3CE07A]'
-            : 'bg-[#1D3227] text-[#25D366] hover:bg-[#244031]'
+            ? 'bg-[#118746] text-white hover:bg-[#0D6E38] dark:bg-[#25D366] dark:text-[#071A0F] dark:hover:bg-[#3CE07A]'
+            : 'bg-[#E6F5EC] text-[#0E7A3E] hover:bg-[#D4EEDF] dark:bg-[#1D3227] dark:text-[#25D366] dark:hover:bg-[#244031]'
         } disabled:opacity-40`}
       >
         {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
@@ -122,10 +122,10 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
                   style={{ height: `${Math.max(22, Math.round(amp * 100))}%` }}
                   className={`w-[3px] rounded-full transition-colors ${
                     filled
-                      ? 'bg-[#25D366]'
+                      ? 'bg-[#118746] dark:bg-[#25D366]'
                       : isOwn
-                      ? 'bg-[#74B48C]/45'
-                      : 'bg-[#6F8E7C]/45'
+                      ? 'bg-[#118746]/35 dark:bg-[#74B48C]/45'
+                      : 'bg-[#6F8E7C]/40 dark:bg-[#6F8E7C]/45'
                   }`}
                 />
               </button>
@@ -133,7 +133,13 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
           })}
         </div>
 
-        <div className="flex items-center justify-between font-mono text-[11px] text-[#95B5A2] tabular-nums">
+        <div
+          className={`flex items-center justify-between font-mono text-[11px] tabular-nums ${
+            isOwn
+              ? 'text-[#2F6346] dark:text-[#95B5A2]'
+              : 'text-[#5B7566] dark:text-[#95B5A2]'
+          }`}
+        >
           <span>{playing || currentTime > 0 ? formatDuration(currentTime) : formatDuration(duration)}</span>
         </div>
       </div>

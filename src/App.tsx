@@ -7,6 +7,7 @@ import {
   loadPersistedSession,
   savePersistedSession,
 } from './lib/sessionVault';
+import { useTheme } from './hooks/useTheme';
 import { LoginScreen } from './components/LoginScreen';
 import { Workspace } from './components/Workspace';
 import { OfflineIndicator } from './components/PWAControls';
@@ -21,6 +22,7 @@ function checkIsDesktopView(): boolean {
 }
 
 export default function App() {
+  const { theme, setTheme, toggleTheme } = useTheme();
   const [sessionUser, setSessionUser] = useState<SessionUser | null>(null);
   const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
@@ -96,18 +98,18 @@ export default function App() {
 
   if (!isDesktopView) {
     return (
-      <div className="h-full w-full overflow-hidden bg-[#08100C] text-[#E9F2EC]">
-        <MobileUnsupportedScreen />
+      <div className="h-full w-full overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
+        <MobileUnsupportedScreen theme={theme} onToggleTheme={toggleTheme} />
       </div>
     );
   }
 
   if (restoringSession) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#08100C] text-[#E9F2EC]">
-        <UChatLogo className="h-16 w-16 shadow-xl shadow-black/40" />
-        <div className="flex items-center gap-2 text-xs text-[#8AA796]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#25D366]" />
+      <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
+        <UChatLogo className="h-16 w-16 shadow-xl shadow-black/15 dark:shadow-black/40" />
+        <div className="flex items-center gap-2 text-xs text-[#547060] dark:text-[#8AA796]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#118746] dark:text-[#25D366]" />
           <span>Restoring your UChat session…</span>
         </div>
       </div>
@@ -115,13 +117,21 @@ export default function App() {
   }
 
   return (
-    <div className="h-full w-full overflow-hidden bg-[#08100C] text-[#E9F2EC]">
+    <div className="h-full w-full overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
       {sessionUser ? (
-        <Workspace sessionUser={sessionUser} onSessionEnded={handleSessionEnded} />
+        <Workspace
+          sessionUser={sessionUser}
+          onSessionEnded={handleSessionEnded}
+          theme={theme}
+          onSetTheme={setTheme}
+          onToggleTheme={toggleTheme}
+        />
       ) : (
         <LoginScreen
           onAuthenticated={handleAuthenticated}
           revokedNotice={revokedNotice}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
       )}
       <OfflineIndicator />

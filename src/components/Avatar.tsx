@@ -38,12 +38,12 @@ export const Avatar: React.FC<AvatarProps> = ({
           alt={name}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className={`${SIZE_MAP[size]} rounded-full object-cover ring-1 ring-white/10`}
+          className={`${SIZE_MAP[size]} rounded-full object-cover ring-1 ring-black/8 dark:ring-white/10`}
         />
       ) : (
         <div
           aria-label={name}
-          className={`${SIZE_MAP[size]} ${colorClass} flex items-center justify-center rounded-full font-semibold tracking-tight ring-1 ring-white/10 select-none`}
+          className={`${SIZE_MAP[size]} ${colorClass} flex items-center justify-center rounded-full font-semibold tracking-tight ring-1 ring-black/6 select-none dark:ring-white/10`}
         >
           {getInitials(name)}
         </div>
@@ -51,7 +51,7 @@ export const Avatar: React.FC<AvatarProps> = ({
       {online && (
         <span
           aria-label="Online"
-          className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full bg-[#25D366] ring-2 ring-[#0D1612]"
+          className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full bg-[#25D366] ring-2 ring-white dark:ring-[#0D1612]"
         />
       )}
     </div>

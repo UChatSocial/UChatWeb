@@ -274,13 +274,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       {/* Main Conversation Column */}
       <div className="flex h-full min-w-0 flex-1 flex-col">
         {/* Chat Header */}
-        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#192A21] bg-[#0D1612] px-4">
+        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#DCE6E0] bg-white px-4 dark:border-[#192A21] dark:bg-[#0D1612]">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={onBackMobile}
               aria-label="Back to chats"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#9AB5A4] hover:bg-[#17281F] hover:text-white md:hidden"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#4E6B5A] hover:bg-[#EBF4EE] hover:text-[#0D2016] md:hidden dark:text-[#9AB5A4] dark:hover:bg-[#17281F] dark:hover:text-white"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
@@ -298,10 +298,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 online={conversation.kind === 'direct' ? Boolean(peerProfile?.online) : undefined}
               />
               <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-white">{displayName}</h2>
+                <h2 className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">{displayName}</h2>
                 <p
                   className={`truncate text-xs ${
-                    typing ? 'font-medium text-[#25D366]' : 'text-[#84A190]'
+                    typing ? 'font-medium text-[#118746] dark:text-[#25D366]' : 'text-[#547060] dark:text-[#84A190]'
                   }`}
                 >
                   {subtitle}
@@ -317,7 +317,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   type="button"
                   onClick={() => onStartCall(peerUid, 'audio')}
                   title="Audio call"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9AB5A4] transition-colors hover:bg-[#16271E] hover:text-[#25D366]"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#4E6B5A] transition-colors hover:bg-[#E9F5EE] hover:text-[#0E7A3E] dark:text-[#9AB5A4] dark:hover:bg-[#16271E] dark:hover:text-[#25D366]"
                 >
                   <Phone className="h-4.5 w-4.5" />
                 </button>
@@ -325,7 +325,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   type="button"
                   onClick={() => onStartCall(peerUid, 'video')}
                   title="Video call"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#9AB5A4] transition-colors hover:bg-[#16271E] hover:text-[#25D366]"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#4E6B5A] transition-colors hover:bg-[#E9F5EE] hover:text-[#0E7A3E] dark:text-[#9AB5A4] dark:hover:bg-[#16271E] dark:hover:text-[#25D366]"
                 >
                   <Video className="h-4.5 w-4.5" />
                 </button>
@@ -341,8 +341,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               title="Search in conversation"
               className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
                 showSearchBar
-                  ? 'bg-[#172B20] text-[#25D366]'
-                  : 'text-[#9AB5A4] hover:bg-[#16271E] hover:text-white'
+                  ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#172B20] dark:text-[#25D366]'
+                  : 'text-[#4E6B5A] hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#16271E] dark:hover:text-white'
               }`}
             >
               <Search className="h-4.5 w-4.5" />
@@ -354,8 +354,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               title="Conversation info"
               className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
                 showInfoDrawer
-                  ? 'bg-[#172B20] text-[#25D366]'
-                  : 'text-[#9AB5A4] hover:bg-[#16271E] hover:text-white'
+                  ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#172B20] dark:text-[#25D366]'
+                  : 'text-[#4E6B5A] hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#16271E] dark:hover:text-white'
               }`}
             >
               <Info className="h-4.5 w-4.5" />
@@ -365,18 +365,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
         {/* Search In Chat Bar */}
         {showSearchBar && (
-          <div className="flex items-center gap-2 border-b border-[#192A21] bg-[#0B140F] px-4 py-2">
-            <Search className="h-4 w-4 text-[#6D8B79]" />
+          <div className="flex items-center gap-2 border-b border-[#DCE6E0] bg-[#F6FAF7] px-4 py-2 dark:border-[#192A21] dark:bg-[#0B140F]">
+            <Search className="h-4 w-4 text-[#5C7968] dark:text-[#6D8B79]" />
             <input
               type="text"
               autoFocus
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search messages in this chat…"
-              className="flex-1 bg-transparent text-xs text-white placeholder-[#627E6D] focus:outline-none"
+              className="flex-1 bg-transparent text-xs text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#627E6D]"
             />
             {searchQuery && (
-              <span className="font-mono text-[11px] text-[#84A190] tabular-nums">
+              <span className="font-mono text-[11px] text-[#547060] tabular-nums dark:text-[#84A190]">
                 {visibleMessages.length} found
               </span>
             )}
@@ -386,7 +386,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 setShowSearchBar(false);
                 setSearchQuery('');
               }}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[#84A190] hover:bg-[#16271E] hover:text-white"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#E7F0EB] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#16271E] dark:hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -401,11 +401,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         >
           {loadingMessages && messages.length === 0 ? (
             <div className="flex h-full items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-[#25D366]" />
+              <Loader2 className="h-6 w-6 animate-spin text-[#118746] dark:text-[#25D366]" />
             </div>
           ) : visibleMessages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
-              <div className="rounded-xl border border-[#1A2D22] bg-[#0E1813]/90 px-5 py-4 text-xs text-[#8BA796]">
+              <div className="rounded-xl border border-[#D4E2DA] bg-white/95 px-5 py-4 text-xs text-[#4E6B5A] shadow-2xs dark:border-[#1A2D22] dark:bg-[#0E1813]/90 dark:text-[#8BA796]">
                 {searchQuery
                   ? 'No messages match your search.'
                   : 'No messages yet. Say hello to start syncing in real time.'}
@@ -423,7 +423,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <React.Fragment key={msg.id}>
                     {showDate && (
                       <div className="my-2 flex justify-center">
-                        <span className="rounded-lg border border-[#1B2D22] bg-[#0D1712]/90 px-3 py-1 text-[11px] font-medium text-[#8DAA99]">
+                        <span className="rounded-lg border border-[#D4E2DA] bg-white/95 px-3 py-1 text-[11px] font-medium text-[#4E6B5A] shadow-2xs dark:border-[#1B2D22] dark:bg-[#0D1712]/90 dark:text-[#8DAA99]">
                           {currDate}
                         </span>
                       </div>
@@ -452,10 +452,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
               {typing && (
                 <div className="flex justify-start pt-1">
-                  <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-[#1B2B22] bg-[#131F19] px-4 py-2.5">
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#25D366] [animation-delay:-0.2s]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#25D366] [animation-delay:-0.1s]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#25D366]" />
+                  <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-[#DCE6E0] bg-white px-4 py-2.5 shadow-2xs dark:border-[#1B2B22] dark:bg-[#131F19]">
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] [animation-delay:-0.2s] dark:bg-[#25D366]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] [animation-delay:-0.1s] dark:bg-[#25D366]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] dark:bg-[#25D366]" />
                   </div>
                 </div>
               )}
@@ -469,7 +469,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               type="button"
               onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
               aria-label="Scroll to latest message"
-              className="fixed right-8 bottom-24 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-[#233A2D] bg-[#0E1A14] text-[#25D366] shadow-xl hover:bg-[#16291F]"
+              className="fixed right-8 bottom-24 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-[#D4E2DA] bg-white text-[#118746] shadow-lg hover:bg-[#EEF8F2] dark:border-[#233A2D] dark:bg-[#0E1A14] dark:text-[#25D366] dark:shadow-xl dark:hover:bg-[#16291F]"
             >
               <ArrowDown className="h-4 w-4" />
             </button>
@@ -477,17 +477,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </div>
 
         {/* Composer Area */}
-        <footer className="relative shrink-0 border-t border-[#192A21] bg-[#0D1612] px-4 py-3">
+        <footer className="relative shrink-0 border-t border-[#DCE6E0] bg-white px-4 py-3 dark:border-[#192A21] dark:bg-[#0D1612]">
           {/* Reply or Edit Preview Strip */}
           {(replyTo || editingMsg) && (
-            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-[#22392B] bg-[#111E17] px-3.5 py-2">
+            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-[#D4E2DA] bg-[#F4F9F6] px-3.5 py-2 dark:border-[#22392B] dark:bg-[#111E17]">
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-[#25D366]">
+                <div className="text-xs font-semibold text-[#118746] dark:text-[#25D366]">
                   {editingMsg
                     ? 'Editing message'
                     : `Replying to ${replyTo?.sender_id === myUserId ? 'yourself' : replyTo?.sender_name || displayName}`}
                 </div>
-                <div className="mt-0.5 truncate text-xs text-[#9BB7A6]">
+                <div className="mt-0.5 truncate text-xs text-[#4E6B5A] dark:text-[#9BB7A6]">
                   {editingMsg ? editingMsg.text : replyTo?.text || replyTo?.media_name || replyTo?.message_type}
                 </div>
               </div>
@@ -498,7 +498,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   setEditingMsg(null);
                   if (editingMsg) setDraft('');
                 }}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#84A190] hover:bg-[#1B2E24] hover:text-white"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E4EFE8] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#1B2E24] dark:hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -507,7 +507,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
           {/* Emoji Popover */}
           {showEmojiMenu && (
-            <div className="absolute bottom-18 left-4 z-30 grid w-64 grid-cols-8 gap-1 rounded-xl border border-[#22392B] bg-[#0F1B15] p-2.5 shadow-2xl">
+            <div className="absolute bottom-18 left-4 z-30 grid w-64 grid-cols-8 gap-1 rounded-xl border border-[#DCE6E0] bg-white p-2.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
               {COMPOSER_EMOJIS.map((emoji) => (
                 <button
                   key={emoji}
@@ -516,7 +516,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     setDraft((prev) => prev + emoji);
                     inputRef.current?.focus();
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-[#1A2F23]"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-[#EAF4EE] dark:hover:bg-[#1A2F23]"
                 >
                   {emoji}
                 </button>
@@ -526,29 +526,29 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
           {/* Attachment Menu */}
           {showAttachMenu && (
-            <div className="absolute bottom-18 left-14 z-30 w-48 rounded-xl border border-[#22392B] bg-[#0F1B15] p-1.5 shadow-2xl">
+            <div className="absolute bottom-18 left-14 z-30 w-48 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
               <button
                 type="button"
                 onClick={() => imageInputRef.current?.click()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#D6E6DC] hover:bg-[#182B20]"
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
               >
-                <ImageIcon className="h-4 w-4 text-[#25D366]" />
+                <ImageIcon className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
                 <span>Photo</span>
               </button>
               <button
                 type="button"
                 onClick={() => videoInputRef.current?.click()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#D6E6DC] hover:bg-[#182B20]"
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
               >
-                <Video className="h-4 w-4 text-sky-400" />
+                <Video className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                 <span>Video</span>
               </button>
               <button
                 type="button"
                 onClick={() => docInputRef.current?.click()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#D6E6DC] hover:bg-[#182B20]"
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
               >
-                <FileText className="h-4 w-4 text-amber-400" />
+                <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                 <span>Document</span>
               </button>
             </div>
@@ -605,7 +605,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     setShowAttachMenu(false);
                   }}
                   title="Emoji"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#8DAA99] transition-colors hover:bg-[#16271E] hover:text-white"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
                 >
                   <Smile className="h-5 w-5" />
                 </button>
@@ -618,16 +618,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   }}
                   disabled={uploadingMedia}
                   title="Attach photo, video, or document"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#8DAA99] transition-colors hover:bg-[#16271E] hover:text-white disabled:opacity-40"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-40 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
                 >
                   {uploadingMedia ? (
-                    <Loader2 className="h-5 w-5 animate-spin text-[#25D366]" />
+                    <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
                   ) : (
                     <Paperclip className="h-5 w-5" />
                   )}
                 </button>
 
-                <div className="flex flex-1 items-center rounded-xl border border-[#1E3226] bg-[#121F18] px-3.5 py-2 focus-within:border-[#25D366]/60">
+                <div className="flex flex-1 items-center rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1E3226] dark:bg-[#121F18] dark:focus-within:border-[#25D366]/60 dark:focus-within:bg-[#121F18]">
                   <textarea
                     ref={inputRef}
                     rows={1}
@@ -638,7 +638,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     }}
                     onKeyDown={handleKeyDown}
                     placeholder={editingMsg ? 'Update message…' : 'Type a message'}
-                    className="max-h-32 w-full resize-none bg-transparent text-sm leading-6 text-white placeholder-[#648170] focus:outline-none"
+                    className="max-h-32 w-full resize-none bg-transparent text-sm leading-6 text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#648170]"
                   />
                 </div>
 
@@ -656,7 +656,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     type="button"
                     onClick={() => setRecordingVoice(true)}
                     title="Record voice note"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#15281E] text-[#25D366] transition-colors hover:bg-[#1B3527]"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E6F6EC] text-[#0E7A3E] transition-colors hover:bg-[#D4EEDF] dark:bg-[#15281E] dark:text-[#25D366] dark:hover:bg-[#1B3527]"
                   >
                     <Mic className="h-5 w-5" />
                   </button>
@@ -669,15 +669,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
       {/* Collapsible Chat Info Drawer */}
       {showInfoDrawer && (
-        <aside className="flex h-full w-80 shrink-0 flex-col border-l border-[#192A21] bg-[#0B140F]">
-          <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#192A21] px-4">
-            <h3 className="text-sm font-semibold text-white">
+        <aside className="flex h-full w-80 shrink-0 flex-col border-l border-[#DCE6E0] bg-white dark:border-[#192A21] dark:bg-[#0B140F]">
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#DCE6E0] px-4 dark:border-[#192A21]">
+            <h3 className="text-sm font-semibold text-[#0D2016] dark:text-white">
               {conversation.kind === 'group' ? 'Group info' : 'Contact info'}
             </h3>
             <button
               type="button"
               onClick={() => setShowInfoDrawer(false)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#88A594] hover:bg-[#16271E] hover:text-white"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#88A594] dark:hover:bg-[#16271E] dark:hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -692,44 +692,44 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 size="xl"
                 online={conversation.kind === 'direct' ? Boolean(peerProfile?.online) : undefined}
               />
-              <h4 className="mt-3.5 text-base font-bold text-white">{displayName}</h4>
+              <h4 className="mt-3.5 text-base font-bold text-[#0D2016] dark:text-white">{displayName}</h4>
               {conversation.kind === 'direct' && peerProfile?.username && (
-                <p className="mt-0.5 font-mono text-xs text-[#25D366]">@{peerProfile.username}</p>
+                <p className="mt-0.5 font-mono text-xs text-[#118746] dark:text-[#25D366]">@{peerProfile.username}</p>
               )}
-              <p className="mt-1.5 text-xs text-[#88A594]">{subtitle}</p>
+              <p className="mt-1.5 text-xs text-[#547060] dark:text-[#88A594]">{subtitle}</p>
             </div>
 
             {(peerProfile?.about || conversation.description) && (
-              <div className="mt-6 border-t border-[#182920] pt-4">
-                <div className="text-xs font-medium text-[#7C9A88]">About</div>
-                <p className="mt-1 text-sm text-[#D6E6DC]">
+              <div className="mt-6 border-t border-[#E4ECE7] pt-4 dark:border-[#182920]">
+                <div className="text-xs font-medium text-[#547060] dark:text-[#7C9A88]">About</div>
+                <p className="mt-1 text-sm text-[#1D3527] dark:text-[#D6E6DC]">
                   {conversation.kind === 'group' ? conversation.description : peerProfile?.about}
                 </p>
               </div>
             )}
 
             {/* Chat Preferences */}
-            <div className="mt-6 space-y-1.5 border-t border-[#182920] pt-4">
+            <div className="mt-6 space-y-1.5 border-t border-[#E4ECE7] pt-4 dark:border-[#182920]">
               <button
                 type="button"
                 onClick={() => onTogglePref('pinned')}
-                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[#CFE2D6] hover:bg-[#14231B]"
+                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#F2F7F4] dark:text-[#CFE2D6] dark:hover:bg-[#14231B]"
               >
                 <span className="flex items-center gap-2.5">
-                  <Pin className="h-4 w-4 text-[#25D366]" />
+                  <Pin className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
                   {chatPref?.pinned ? 'Unpin conversation' : 'Pin conversation'}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => onTogglePref('muted')}
-                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[#CFE2D6] hover:bg-[#14231B]"
+                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#F2F7F4] dark:text-[#CFE2D6] dark:hover:bg-[#14231B]"
               >
                 <span className="flex items-center gap-2.5">
                   {chatPref?.muted ? (
-                    <Bell className="h-4 w-4 text-[#25D366]" />
+                    <Bell className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
                   ) : (
-                    <BellOff className="h-4 w-4 text-[#8DAA99]" />
+                    <BellOff className="h-4 w-4 text-[#547060] dark:text-[#8DAA99]" />
                   )}
                   {chatPref?.muted ? 'Unmute notifications' : 'Mute notifications'}
                 </span>
@@ -737,10 +737,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <button
                 type="button"
                 onClick={() => onTogglePref('archived')}
-                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[#CFE2D6] hover:bg-[#14231B]"
+                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#F2F7F4] dark:text-[#CFE2D6] dark:hover:bg-[#14231B]"
               >
                 <span className="flex items-center gap-2.5">
-                  <Archive className="h-4 w-4 text-[#8DAA99]" />
+                  <Archive className="h-4 w-4 text-[#547060] dark:text-[#8DAA99]" />
                   {chatPref?.archived ? 'Unarchive chat' : 'Archive chat'}
                 </span>
               </button>
@@ -748,8 +748,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
             {/* Group Members */}
             {conversation.kind === 'group' && (
-              <div className="mt-6 border-t border-[#182920] pt-4">
-                <div className="mb-2.5 text-xs font-medium text-[#7C9A88]">
+              <div className="mt-6 border-t border-[#E4ECE7] pt-4 dark:border-[#182920]">
+                <div className="mb-2.5 text-xs font-medium text-[#547060] dark:text-[#7C9A88]">
                   Members · {conversation.member_uids.length}
                 </div>
                 <div className="space-y-2">
@@ -765,16 +765,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         <div className="flex min-w-0 items-center gap-2.5">
                           <Avatar src={p?.avatar_url} name={name} seed={uid} size="xs" />
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-white">{name}</div>
+                            <div className="truncate text-xs font-medium text-[#0D2016] dark:text-white">{name}</div>
                             {p?.username && (
-                              <div className="truncate font-mono text-[11px] text-[#7D9A89]">
+                              <div className="truncate font-mono text-[11px] text-[#547060] dark:text-[#7D9A89]">
                                 @{p.username}
                               </div>
                             )}
                           </div>
                         </div>
                         {isAdmin && (
-                          <span className="text-[11px] font-medium text-[#25D366]">Admin</span>
+                          <span className="text-[11px] font-medium text-[#118746] dark:text-[#25D366]">Admin</span>
                         )}
                       </div>
                     );
@@ -784,12 +784,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             )}
 
             {/* Shared Media */}
-            <div className="mt-6 border-t border-[#182920] pt-4">
-              <div className="mb-2.5 text-xs font-medium text-[#7C9A88]">
+            <div className="mt-6 border-t border-[#E4ECE7] pt-4 dark:border-[#182920]">
+              <div className="mb-2.5 text-xs font-medium text-[#547060] dark:text-[#7C9A88]">
                 Shared media · {sharedMedia.length}
               </div>
               {sharedMedia.length === 0 ? (
-                <p className="text-xs text-[#607C6B]">No photos or videos shared yet.</p>
+                <p className="text-xs text-[#64806F] dark:text-[#607C6B]">No photos or videos shared yet.</p>
               ) : (
                 <div className="grid grid-cols-3 gap-1.5">
                   {sharedMedia.slice(-9).reverse().map((m) => {
@@ -802,7 +802,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         onClick={() =>
                           isImageItem && setLightbox({ url: m.media_url!, caption: m.text })
                         }
-                        className="aspect-square overflow-hidden rounded-lg bg-[#14231B]"
+                        className="aspect-square overflow-hidden rounded-lg bg-[#EAF2ED] dark:bg-[#14231B]"
                       >
                         {isImageItem ? (
                           <img
@@ -812,7 +812,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <div className="flex h-full w-full items-center justify-center text-[#25D366]">
+                          <div className="flex h-full w-full items-center justify-center text-[#118746] dark:text-[#25D366]">
                             <Video className="h-5 w-5" />
                           </div>
                         )}
@@ -825,9 +825,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
             {/* Starred Messages */}
             {starredMessages.length > 0 && (
-              <div className="mt-6 border-t border-[#182920] pt-4">
-                <div className="mb-2.5 flex items-center gap-1.5 text-xs font-medium text-[#7C9A88]">
-                  <Star className="h-3.5 w-3.5 text-amber-400" />
+              <div className="mt-6 border-t border-[#E4ECE7] pt-4 dark:border-[#182920]">
+                <div className="mb-2.5 flex items-center gap-1.5 text-xs font-medium text-[#547060] dark:text-[#7C9A88]">
+                  <Star className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
                   <span>Starred · {starredMessages.length}</span>
                 </div>
                 <div className="space-y-2">
@@ -836,7 +836,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() => handleJumpToMessage(m.id)}
-                      className="block w-full rounded-lg bg-[#121F18] px-3 py-2 text-left text-xs text-[#CBE0D3] hover:bg-[#192B21]"
+                      className="block w-full rounded-lg bg-[#F2F7F4] px-3 py-2 text-left text-xs text-[#1D3527] hover:bg-[#E6F1EB] dark:bg-[#121F18] dark:text-[#CBE0D3] dark:hover:bg-[#192B21]"
                     >
                       <div className="truncate">{m.text || m.media_name || m.message_type}</div>
                     </button>

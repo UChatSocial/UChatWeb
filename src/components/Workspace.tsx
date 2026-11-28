@@ -18,6 +18,7 @@ import { localDb } from '../lib/localDb';
 import { uchatRealtime } from '../lib/realtime';
 import { generateUuid, getConversationDisplayName, toggleReactionMap } from '../lib/utils';
 import { useWebRTC } from '../hooks/useWebRTC';
+import type { ThemeMode } from '../hooks/useTheme';
 import { Sidebar } from './Sidebar';
 import { ChatPane } from './ChatPane';
 import { ChannelPane } from './ChannelPane';
@@ -33,9 +34,18 @@ import {
 interface WorkspaceProps {
   sessionUser: SessionUser;
   onSessionEnded: (reason?: string) => void;
+  theme: ThemeMode;
+  onSetTheme: (theme: ThemeMode) => void;
+  onToggleTheme: () => void;
 }
 
-export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnded }) => {
+export const Workspace: React.FC<WorkspaceProps> = ({
+  sessionUser,
+  onSessionEnded,
+  theme,
+  onSetTheme,
+  onToggleTheme,
+}) => {
   const myUid = sessionUser.user_id;
 
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
@@ -1127,18 +1137,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
     (activeTab === 'channels' && Boolean(selectedChannel));
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#08100C]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#F4F7F5] dark:bg-[#08100C]">
       {historySyncBanner.active && (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-center gap-2 border-b border-[#1A3324] bg-[#0B2416] px-4 py-1.5 text-xs font-medium text-[#CBEAD6]"
+          className="flex shrink-0 items-center justify-center gap-2 border-b border-[#CBE7D5] bg-[#E8F6EE] px-4 py-1.5 text-xs font-medium text-[#0E5931] dark:border-[#1A3324] dark:bg-[#0B2416] dark:text-[#CBEAD6]"
         >
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#25D366]" />
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#118746] dark:text-[#25D366]" />
           <span>Syncing older chats from your phone...</span>
           {typeof historySyncBanner.totalBatches === 'number' &&
             historySyncBanner.totalBatches > 1 &&
             typeof historySyncBanner.batchIndex === 'number' && (
-              <span className="font-mono text-[11px] text-[#7EC89B] tabular-nums">
+              <span className="font-mono text-[11px] text-[#177843] tabular-nums dark:text-[#7EC89B]">
                 ·{' '}
                 {Math.min(
                   historySyncBanner.totalBatches,
@@ -1181,6 +1191,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
           onOpenSettings={() => setShowSettings(true)}
           onSignOut={handleSignOut}
           realtimeConnected={realtimeConnected}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
         />
       </div>
 
@@ -1227,9 +1239,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
         ) : (
           /* Desktop Idle Workspace State */
           <div className="uchat-canvas-bg flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
-            <UChatLogo className="h-20 w-20 shadow-xl shadow-black/40" />
-            <h2 className="mt-5 text-2xl font-bold tracking-tight text-white">UChat Web</h2>
-            <p className="mt-2 max-w-md text-sm leading-relaxed text-[#8AA796]">
+            <UChatLogo className="h-20 w-20 shadow-lg shadow-black/15 dark:shadow-xl dark:shadow-black/40" />
+            <h2 className="mt-5 text-2xl font-bold tracking-tight text-[#0D2016] dark:text-white">UChat Web</h2>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-[#4E6B5A] dark:text-[#8AA796]">
               Select a conversation from the sidebar or start a new chat by searching any
               @username. Messages, media, and calls stay synced with your UChat Android app.
             </p>
@@ -1240,7 +1252,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
             >
               Start a new chat
             </button>
-            <div className="mt-12 flex items-center gap-2 text-xs text-[#617E6D]">
+            <div className="mt-12 flex items-center gap-2 text-xs text-[#597565] dark:text-[#617E6D]">
               <Lock className="h-3.5 w-3.5" />
               <span>Local-first IndexedDB cache · Encrypted persistent session</span>
             </div>
@@ -1293,6 +1305,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({ sessionUser, onSessionEnde
         <SettingsModal
           sessionUser={sessionUser}
           profile={myProfile}
+          theme={theme}
+          onSetTheme={onSetTheme}
           onClose={() => setShowSettings(false)}
           onUpdateProfile={handleUpdateProfile}
           onSignOut={handleSignOut}
