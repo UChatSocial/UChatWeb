@@ -9,6 +9,7 @@ import type {
   Conversation,
   FollowedChannel,
   HistorySyncBatch,
+  IncomingMessageSummary,
   Message,
   Profile,
   QrClaimResult,
@@ -233,14 +234,28 @@ export async function ackHistorySyncBatches(batchIds: string[]): Promise<void> {
    =========================== */
 
 export async function fetchProfilesByIds(ids: string[]): Promise<Profile[]> {
-  const unique = Array.from(new Set(ids.filter(Boolean)));
+  const unique = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)));
   if (!unique.length) return [];
-  const encoded = unique.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
-  return rest<Profile[]>(`profiles?id=in.(${encodeURIComponent(encoded)})&select=*`);
+
+  const CHUNK_SIZE = 50;
+  const results: Profile[] = [];
+
+  for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+    const chunk = unique.slice(i, i + CHUNK_SIZE);
+    const inList = chunk
+      .map((id) => encodeURIComponent(id.replace(/[(),]/g, '')))
+      .join(',');
+    const rows = await rest<Profile[]>(`profiles?select=*&id=in.(${inList})`);
+    if (Array.isArray(rows)) {
+      results.push(...rows);
+    }
+  }
+
+  return results;
 }
 
 export async function fetchMyProfile(userId: string): Promise<Profile | null> {
-  const rows = await rest<Profile[]>(`profiles?id=eq.${encodeURIComponent(userId)}&select=*&limit=1`);
+  const rows = await rest<Profile[]>(`profiles?select=*&id=eq.${encodeURIComponent(userId)}&limit=1`);
   return rows[0] ?? null;
 }
 
@@ -346,6 +361,35 @@ export async function fetchMessages(conversationId: string, limit = 150): Promis
     `messages?conversation_id=eq.${encodeURIComponent(conversationId)}&select=*&order=created_at.desc&limit=${limit}`
   );
   return rows.reverse();
+}
+
+export async function fetchIncomingMessagesForConversations(
+  conversationIds: string[],
+  myUserId: string,
+  limit = 400
+): Promise<IncomingMessageSummary[]> {
+  const unique = Array.from(
+    new Set(conversationIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+  );
+  if (!unique.length) return [];
+
+  const CHUNK_SIZE = 40;
+  const results: IncomingMessageSummary[] = [];
+
+  for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+    const chunk = unique.slice(i, i + CHUNK_SIZE);
+    const inList = chunk
+      .map((id) => encodeURIComponent(id.replace(/[(),]/g, '')))
+      .join(',');
+    const rows = await rest<IncomingMessageSummary[]>(
+      `messages?select=id,conversation_id,sender_id,sender_name,message_type,text,read_by,delivered_to,deleted,created_at&conversation_id=in.(${inList})&sender_id=neq.${encodeURIComponent(myUserId)}&deleted=eq.false&order=created_at.desc&limit=${limit}`
+    );
+    if (Array.isArray(rows)) {
+      results.push(...rows);
+    }
+  }
+
+  return results;
 }
 
 export async function insertMessage(

@@ -41,7 +41,7 @@ export function generateUuid(): string {
 }
 
 const SAFE_RASTER_DATA_IMAGE_REGEX =
-  /^data:image\/(png|jpe?g|gif|webp|avif|bmp)(;charset=[a-z0-9-]+)?;base64,[a-z0-9+/=\s]+$/i;
+  /^data:image\/(png|jpe?g|gif|webp|avif|bmp)(;[a-z0-9-]+=[^;,]+)*;base64,[a-z0-9+/=\s]+$/i;
 
 /**
  * Safely validates raster `data:image/` URLs (explicitly blocking SVG/HTML/script data URIs).
@@ -66,6 +66,13 @@ export function isSafeMediaUrl(url: string | null | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Validates profile/group avatar URLs, supporting both https/http/blob URLs and safe raster data:image/ URLs.
+ */
+export function isSafeAvatarUrl(url: string | null | undefined): boolean {
+  return isSafeMediaUrl(url) || isSafeImageDataUrl(url);
 }
 
 export function isSafeExternalUrl(url: string): boolean {
@@ -210,6 +217,65 @@ export function getPeerUid(conv: Conversation, myUid: string): string | null {
   return peer ?? myUid;
 }
 
+export const SERVICE_NOTIFICATION_ID = 'uchat_service_notification';
+
+export function isServiceAccount(
+  profile?: Profile | null,
+  uid?: string | null,
+  displayName?: string | null
+): boolean {
+  if (uid === SERVICE_NOTIFICATION_ID) return true;
+  if (profile?.id === SERVICE_NOTIFICATION_ID) return true;
+  if (profile?.is_service_account) return true;
+  if (displayName && displayName.trim().toLowerCase() === 'service notification') {
+    return true;
+  }
+  return false;
+}
+
+export function isAdminAccount(
+  profile?: Profile | null,
+  usernameFallback?: string | null
+): boolean {
+  if (profile?.is_admin) return true;
+  const uname = (profile?.username_lower || profile?.username || usernameFallback || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  return uname === 'uchat';
+}
+
+export function isAffiliateAccount(profile?: Profile | null): boolean {
+  return Boolean(profile?.is_affiliate);
+}
+
+export function isVerifiedAccount(
+  profile?: Profile | null,
+  uid?: string | null,
+  displayName?: string | null,
+  usernameFallback?: string | null
+): boolean {
+  return (
+    isServiceAccount(profile, uid, displayName) ||
+    isAdminAccount(profile, usernameFallback) ||
+    isAffiliateAccount(profile) ||
+    Boolean(profile?.is_verified)
+  );
+}
+
+export function isOfficialRestrictedAccount(
+  profile?: Profile | null,
+  uid?: string | null,
+  displayName?: string | null,
+  usernameFallback?: string | null
+): boolean {
+  return (
+    isServiceAccount(profile, uid, displayName) ||
+    isAdminAccount(profile, usernameFallback) ||
+    isAffiliateAccount(profile)
+  );
+}
+
 export function getConversationDisplayName(
   conv: Conversation,
   myUid: string,
@@ -223,6 +289,7 @@ export function getConversationDisplayName(
     const profile = profilesById[peerUid];
     if (profile?.display_name) return profile.display_name;
     if (conv.member_names && conv.member_names[peerUid]) return conv.member_names[peerUid];
+    if (isServiceAccount(profile, peerUid, conv.title)) return 'Service Notification';
     if (profile?.username) return `@${profile.username}`;
     if (conv.member_usernames && conv.member_usernames[peerUid]) {
       return `@${conv.member_usernames[peerUid]}`;
@@ -237,13 +304,13 @@ export function getConversationAvatar(
   profilesById: Record<string, Profile>
 ): string | null {
   if (conv.kind === 'group') {
-    return isSafeMediaUrl(conv.avatar_url) ? conv.avatar_url : null;
+    return isSafeAvatarUrl(conv.avatar_url) ? conv.avatar_url : null;
   }
   const peerUid = getPeerUid(conv, myUid);
-  if (peerUid && profilesById[peerUid]?.avatar_url && isSafeMediaUrl(profilesById[peerUid].avatar_url)) {
+  if (peerUid && profilesById[peerUid]?.avatar_url && isSafeAvatarUrl(profilesById[peerUid].avatar_url)) {
     return profilesById[peerUid].avatar_url;
   }
-  return isSafeMediaUrl(conv.avatar_url) ? conv.avatar_url : null;
+  return isSafeAvatarUrl(conv.avatar_url) ? conv.avatar_url : null;
 }
 
 export function isTypingActive(conv: Conversation, myUid: string): boolean {

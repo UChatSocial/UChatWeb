@@ -7,6 +7,7 @@ import type {
   ChatPref,
   Conversation,
   HistorySyncBatchPayload,
+  IncomingMessageSummary,
   Message,
   MessageType,
   Profile,
@@ -16,7 +17,13 @@ import type {
 import * as api from '../lib/supabaseApi';
 import { localDb } from '../lib/localDb';
 import { uchatRealtime } from '../lib/realtime';
-import { generateUuid, getConversationDisplayName, toggleReactionMap } from '../lib/utils';
+import {
+  generateUuid,
+  getConversationDisplayName,
+  getPeerUid,
+  isOfficialRestrictedAccount,
+  toggleReactionMap,
+} from '../lib/utils';
 import { useWebRTC } from '../hooks/useWebRTC';
 import type { ThemeMode } from '../hooks/useTheme';
 import { Sidebar } from './Sidebar';
@@ -53,6 +60,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [chatPrefsById, setChatPrefsById] = useState<Record<string, ChatPref>>({});
   const [profilesById, setProfilesById] = useState<Record<string, Profile>>({});
   const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
+  const [incomingByConv, setIncomingByConv] = useState<
+    Record<string, Record<string, IncomingMessageSummary>>
+  >({});
+  const [locallyReadMsgIds, setLocallyReadMsgIds] = useState<Set<string>>(() => new Set());
   const [loadingMessagesFor, setLoadingMessagesFor] = useState<string | null>(null);
 
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
@@ -82,6 +93,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const profilesRef = useRef<Record<string, Profile>>({});
   const prefsRef = useRef<Record<string, ChatPref>>({});
   const conversationsRef = useRef<Conversation[]>([]);
+  const messagesByConvRef = useRef<Record<string, Message[]>>({});
+  const incomingByConvRef = useRef<Record<string, Record<string, IncomingMessageSummary>>>({});
+  const knownIncomingMsgIdsRef = useRef<Set<string>>(new Set());
+  const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
+  const initialUnreadSeededRef = useRef<boolean>(false);
+  const notifPromptRequestedRef = useRef<boolean>(false);
   const lastTypingSentRef = useRef<number>(0);
   const clearTypingTimerRef = useRef<number | null>(null);
   const historySyncInFlightRef = useRef<boolean>(false);
@@ -103,26 +120,58 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
+  useEffect(() => {
+    messagesByConvRef.current = messagesByConv;
+  }, [messagesByConv]);
+  useEffect(() => {
+    incomingByConvRef.current = incomingByConv;
+  }, [incomingByConv]);
 
   const myProfile = profilesById[myUid] ?? null;
 
-  const ensureProfilesLoaded = useCallback(async (uids: string[]) => {
-    const missing = Array.from(new Set(uids.filter((id) => id && !profilesRef.current[id])));
-    if (!missing.length) return;
-    try {
-      const fetched = await api.fetchProfilesByIds(missing);
-      if (fetched.length) {
-        await localDb.putProfiles(fetched);
+  const ensureProfilesLoaded = useCallback(
+    async (uids: string[], forceRefresh = false) => {
+      const uniqueIds = Array.from(new Set(uids.filter(Boolean)));
+      const targets = forceRefresh
+        ? uniqueIds
+        : uniqueIds.filter((id) => !profilesRef.current[id]);
+      if (!targets.length) return;
+
+      const collected: Profile[] = [];
+      try {
+        const fetched = await api.fetchProfilesByIds(targets);
+        if (fetched.length) {
+          collected.push(...fetched);
+        }
+      } catch {
+        // ignore transient batch errors and still try fallback for logged-in user
+      }
+
+      // Fallback fetch for the logged-in user so avatar_url & flags always load
+      const includesMe = targets.includes(myUid);
+      const foundMe = collected.some((p) => p.id === myUid);
+      if (includesMe && !foundMe) {
+        try {
+          const selfProfile = await api.fetchMyProfile(myUid);
+          if (selfProfile) {
+            collected.push(selfProfile);
+          }
+        } catch {
+          // ignore transient errors
+        }
+      }
+
+      if (collected.length) {
+        await localDb.putProfiles(collected);
         setProfilesById((prev) => {
           const next = { ...prev };
-          for (const p of fetched) next[p.id] = p;
+          for (const p of collected) next[p.id] = p;
           return next;
         });
       }
-    } catch {
-      // ignore transient errors
-    }
-  }, []);
+    },
+    [myUid]
+  );
 
   const refreshCalls = useCallback(async () => {
     try {
@@ -130,7 +179,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       await localDb.putCalls(remoteCalls);
       setCalls(remoteCalls);
       const peerIds = remoteCalls.flatMap((c) => [c.caller_id, c.callee_id]);
-      ensureProfilesLoaded(peerIds);
+      ensureProfilesLoaded(peerIds, true);
     } catch {
       // keep cached calls
     }
@@ -138,7 +187,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   const webrtc = useWebRTC(myUid, refreshCalls);
 
-  const refreshConversationsAndPrefs = useCallback(async () => {
+  const refreshConversationsAndPrefs = useCallback(async (): Promise<Conversation[]> => {
     try {
       const [remoteConvs, remotePrefs] = await Promise.all([
         api.fetchConversations(myUid),
@@ -151,15 +200,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       ]);
 
       // Merge remote conversations with cached ones so local-first history remains accessible
+      let mergedList: Conversation[] = remoteConvs;
       setConversations((prev) => {
         const map = new Map<string, Conversation>();
         for (const c of prev) map.set(c.id, c);
         for (const c of remoteConvs) map.set(c.id, c);
-        return Array.from(map.values()).sort((a, b) => {
+        mergedList = Array.from(map.values()).sort((a, b) => {
           const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
           const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
           return tb - ta;
         });
+        return mergedList;
       });
 
       setChatPrefsById((prev) => {
@@ -168,10 +219,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         return next;
       });
 
-      const allMemberUids = remoteConvs.flatMap((c) => c.member_uids || []);
-      ensureProfilesLoaded([myUid, ...allMemberUids]);
+      const allMemberUids = mergedList.flatMap((c) => c.member_uids || []);
+      void ensureProfilesLoaded([myUid, ...allMemberUids], true);
+      return mergedList;
     } catch {
       // Offline / transient network error -> local IndexedDB cache stays active
+      return conversationsRef.current;
     }
   }, [ensureProfilesLoaded, myUid]);
 
@@ -190,10 +243,81 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   }, [myUid]);
 
   const markConversationReadAndDelivered = useCallback(
-    async (convId: string, list: Message[]) => {
+    async (convId: string, list: Array<Message | IncomingMessageSummary> = []) => {
       const readReceiptsEnabled = profilesRef.current[myUid]?.read_receipts ?? true;
-      const toUpdate = list.filter((m) => {
-        if (m.sender_id === myUid || m.deleted) return false;
+
+      // Combine passed messages, loaded messages, and tracked incoming summaries for this chat
+      const combinedById = new Map<string, Message | IncomingMessageSummary>();
+      for (const summary of Object.values(incomingByConvRef.current[convId] ?? {})) {
+        combinedById.set(summary.id, summary);
+      }
+      for (const m of messagesByConvRef.current[convId] ?? []) {
+        combinedById.set(m.id, m);
+      }
+      for (const m of list) {
+        combinedById.set(m.id, m);
+      }
+
+      const incomingCandidates = Array.from(combinedById.values()).filter(
+        (m) => m.sender_id !== myUid && !m.deleted
+      );
+
+      const unreadLocalIds = incomingCandidates
+        .filter((m) => !(m.read_by || []).includes(myUid))
+        .map((m) => m.id);
+
+      if (unreadLocalIds.length > 0) {
+        setLocallyReadMsgIds((prev) => {
+          const next = new Set(prev);
+          for (const id of unreadLocalIds) next.add(id);
+          return next;
+        });
+
+        // Optimistically update read_by & delivered_to in incomingByConv and messagesByConv
+        setIncomingByConv((prev) => {
+          const convMap = prev[convId];
+          if (!convMap) return prev;
+          let changed = false;
+          const nextConvMap = { ...convMap };
+          for (const id of unreadLocalIds) {
+            const item = nextConvMap[id];
+            if (item) {
+              changed = true;
+              nextConvMap[id] = {
+                ...item,
+                delivered_to: Array.from(new Set([...(item.delivered_to || []), myUid])),
+                read_by: Array.from(new Set([...(item.read_by || []), myUid])),
+              };
+            }
+          }
+          return changed ? { ...prev, [convId]: nextConvMap } : prev;
+        });
+
+        setMessagesByConv((prev) => {
+          const existing = prev[convId];
+          if (!existing || existing.length === 0) return prev;
+          const idSet = new Set(unreadLocalIds);
+          const updatedFull: Message[] = [];
+          const nextList = existing.map((m) => {
+            if (!idSet.has(m.id)) return m;
+            const patched: Message = {
+              ...m,
+              delivered_to: Array.from(new Set([...(m.delivered_to || []), myUid])),
+              read_by: readReceiptsEnabled
+                ? Array.from(new Set([...(m.read_by || []), myUid]))
+                : m.read_by || [],
+            };
+            updatedFull.push(patched);
+            return patched;
+          });
+          if (updatedFull.length > 0) {
+            localDb.putMessages(updatedFull).catch(() => {});
+          }
+          return { ...prev, [convId]: nextList };
+        });
+      }
+
+      const toUpdate = incomingCandidates.filter((m) => {
         const needsDelivered = !(m.delivered_to || []).includes(myUid);
         const needsRead = readReceiptsEnabled && !(m.read_by || []).includes(myUid);
         return needsDelivered || needsRead;
@@ -201,7 +325,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       if (toUpdate.length > 0) {
         await Promise.all(
-          toUpdate.slice(-25).map((m) => {
+          toUpdate.slice(-40).map((m) => {
             const nextDelivered = Array.from(new Set([...(m.delivered_to || []), myUid]));
             const nextRead = readReceiptsEnabled
               ? Array.from(new Set([...(m.read_by || []), myUid]))
@@ -228,6 +352,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         setChatPrefsById((prev) => ({ ...prev, [convId]: nextPref }));
         localDb.putChatPrefs([nextPref]).catch(() => {});
         api.upsertChatPref(nextPref).catch(() => {});
+        uchatRealtime.broadcastTableChanged('chat_prefs', { conversation_id: convId });
       }
     },
     [myUid]
@@ -259,6 +384,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         const remote = await api.fetchMessages(convId);
         await localDb.putMessages(remote);
 
+        const senderIds = remote.map((m) => m.sender_id).filter(Boolean);
+        if (senderIds.length > 0) {
+          void ensureProfilesLoaded(senderIds);
+        }
+
         let finalMerged: Message[] = [];
         setMessagesByConv((prev) => {
           const byId = new Map<string, Message>();
@@ -271,8 +401,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           return { ...prev, [convId]: finalMerged };
         });
 
-        if (selectedConvRef.current === convId) {
-          markConversationReadAndDelivered(convId, remote);
+        setIncomingByConv((prev) => {
+          const convMap = { ...(prev[convId] ?? {}) };
+          for (const m of remote) {
+            if (m.sender_id !== myUid) {
+              convMap[m.id] = m;
+            }
+          }
+          return { ...prev, [convId]: convMap };
+        });
+
+        if (selectedConvRef.current === convId && !document.hidden) {
+          void markConversationReadAndDelivered(convId, remote);
         }
       } catch {
         // Offline -> cached messages remain cleanly displayed
@@ -280,7 +420,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         setLoadingMessagesFor((curr) => (curr === convId ? null : curr));
       }
     },
-    [markConversationReadAndDelivered]
+    [ensureProfilesLoaded, markConversationReadAndDelivered, myUid]
   );
 
   const loadPostsForChannel = useCallback(async (channelId: string) => {
@@ -312,25 +452,35 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   }, []);
 
-  // Desktop Notification helper
+  // Desktop Notification helper (deduplicated per message ID)
   const notifyNewMessage = useCallback(
-    (msg: Message) => {
-      if (msg.sender_id === myUid) return;
+    (msg: Message | IncomingMessageSummary) => {
+      if (msg.sender_id === myUid || msg.deleted) return;
+      if (notifiedMsgIdsRef.current.has(msg.id)) return;
       if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
       if (!document.hidden && selectedConvRef.current === msg.conversation_id) return;
       if (prefsRef.current[msg.conversation_id]?.muted) return;
 
+      notifiedMsgIdsRef.current.add(msg.id);
+
       const conv = conversationsRef.current.find((c) => c.id === msg.conversation_id);
+      const senderProfile = profilesRef.current[msg.sender_id];
       const title = conv
         ? getConversationDisplayName(conv, myUid, profilesRef.current)
-        : msg.sender_name || 'New UChat message';
-      const body = msg.text || (msg.message_type === 'voice' ? 'Voice message' : `Sent a ${msg.message_type}`);
+        : senderProfile?.display_name || msg.sender_name || 'New UChat message';
+      const body =
+        msg.text ||
+        (msg.message_type === 'voice'
+          ? 'Voice message'
+          : msg.message_type
+          ? `Sent a ${msg.message_type}`
+          : 'New message');
 
       try {
         const notif = new Notification(title, {
           body,
           icon: '/pwa-192x192.png',
-          tag: msg.conversation_id,
+          tag: `uchat-${msg.conversation_id}`,
         });
         notif.onclick = () => {
           window.focus();
@@ -343,6 +493,54 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       }
     },
     [myUid]
+  );
+
+  // Sync incoming messages across all conversations for unread badges & browser notifications
+  const syncIncomingUnreadMessages = useCallback(
+    async (convIds: string[], notifyNew: boolean) => {
+      if (!convIds.length) return;
+      try {
+        const rows = await api.fetchIncomingMessagesForConversations(convIds, myUid);
+        if (!rows.length) {
+          initialUnreadSeededRef.current = true;
+          return;
+        }
+
+        const newlyArrivedUnread: IncomingMessageSummary[] = [];
+        for (const row of rows) {
+          if (!row.id || !row.conversation_id || row.sender_id === myUid || row.deleted) continue;
+          const isNew = !knownIncomingMsgIdsRef.current.has(row.id);
+          knownIncomingMsgIdsRef.current.add(row.id);
+          const alreadyRead = Array.isArray(row.read_by) && row.read_by.includes(myUid);
+          if (notifyNew && initialUnreadSeededRef.current && isNew && !alreadyRead) {
+            newlyArrivedUnread.push(row);
+          }
+        }
+        initialUnreadSeededRef.current = true;
+
+        setIncomingByConv((prev) => {
+          const next = { ...prev };
+          for (const row of rows) {
+            if (!row.id || !row.conversation_id || row.sender_id === myUid) continue;
+            const convMap = next[row.conversation_id] ? { ...next[row.conversation_id] } : {};
+            convMap[row.id] = row;
+            next[row.conversation_id] = convMap;
+          }
+          return next;
+        });
+
+        for (const msg of newlyArrivedUnread) {
+          if (!document.hidden && selectedConvRef.current === msg.conversation_id) {
+            void markConversationReadAndDelivered(msg.conversation_id, [msg]);
+          } else {
+            notifyNewMessage(msg);
+          }
+        }
+      } catch {
+        // Offline / transient network error
+      }
+    },
+    [markConversationReadAndDelivered, myUid, notifyNewMessage]
   );
 
   // Pull, merge into IndexedDB + live UI, and ACK phone history sync batches
@@ -489,13 +687,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         });
 
         const allUids = mergedConvs.flatMap((c) => c.member_uids || []);
-        ensureProfilesLoaded(allUids);
+        void ensureProfilesLoaded([myUid, ...allUids], true);
       }
 
       // 4. Update messagesByConv immediately (deduplicated by id, sorted ascending by created_at)
       if (mergedMsgs.length > 0) {
         const grouped = new Map<string, Message[]>();
         for (const msg of mergedMsgs) {
+          knownIncomingMsgIdsRef.current.add(msg.id);
           const arr = grouped.get(msg.conversation_id) ?? [];
           arr.push(msg);
           grouped.set(msg.conversation_id, arr);
@@ -510,6 +709,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             next[convId] = Array.from(byId.values()).sort(
               (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
             );
+          }
+          return next;
+        });
+
+        setIncomingByConv((prev) => {
+          const next = { ...prev };
+          for (const msg of mergedMsgs) {
+            if (msg.sender_id === myUid || msg.deleted) continue;
+            const convMap = next[msg.conversation_id] ? { ...next[msg.conversation_id] } : {};
+            convMap[msg.id] = msg;
+            next[msg.conversation_id] = convMap;
           }
           return next;
         });
@@ -544,13 +754,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     let active = true;
 
     async function hydrate() {
-      const [cachedConvs, cachedPrefs, cachedProfiles, cachedChannels, cachedCalls] =
+      const [cachedConvs, cachedPrefs, cachedProfiles, cachedChannels, cachedCalls, cachedAllMsgs] =
         await Promise.all([
           localDb.getConversationsForUser(myUid),
           localDb.getChatPrefs(myUid),
           localDb.getProfiles(),
           localDb.getChannels(),
           localDb.getCallsForUser(myUid),
+          localDb.getAllMessages(),
         ]);
 
       if (!active) return;
@@ -560,7 +771,21 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       if (cachedChannels.length) setChannels(cachedChannels);
       if (cachedCalls.length) setCalls(cachedCalls);
 
-      // Update online presence
+      if (cachedAllMsgs.length) {
+        const seededIncoming: Record<string, Record<string, IncomingMessageSummary>> = {};
+        for (const msg of cachedAllMsgs) {
+          if (!msg.id || !msg.conversation_id) continue;
+          knownIncomingMsgIdsRef.current.add(msg.id);
+          if (msg.sender_id !== myUid && !msg.deleted) {
+            if (!seededIncoming[msg.conversation_id]) seededIncoming[msg.conversation_id] = {};
+            seededIncoming[msg.conversation_id][msg.id] = msg;
+          }
+        }
+        setIncomingByConv(seededIncoming);
+      }
+
+      // Fetch logged-in user's profile explicitly + update online presence
+      void ensureProfilesLoaded([myUid], true);
       api
         .updateMyProfile(myUid, { online: true, last_seen: new Date().toISOString() })
         .then((p) => {
@@ -571,12 +796,22 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         })
         .catch(() => {});
 
-      await Promise.all([
+      const [loadedConvs] = await Promise.all([
         refreshConversationsAndPrefs(),
         refreshChannels(),
         refreshCalls(),
         pullHistorySyncBatches(),
       ]);
+
+      if (active) {
+        const convIds = Array.from(
+          new Set([
+            ...cachedConvs.map((c) => c.id),
+            ...loadedConvs.map((c) => c.id),
+          ])
+        );
+        await syncIncomingUnreadMessages(convIds, false);
+      }
       webrtc.syncCallsNow();
     }
 
@@ -586,6 +821,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const historyPollInterval = window.setInterval(() => {
       void pullHistorySyncBatches();
     }, 6000);
+
+    // Background unread & notification reconciliation every 10 seconds
+    const unreadPollInterval = window.setInterval(() => {
+      const convIds = conversationsRef.current.map((c) => c.id);
+      if (convIds.length > 0) {
+        void syncIncomingUnreadMessages(convIds, true);
+      }
+    }, 10_000);
 
     // Connect Supabase Realtime WebSocket (`realtime:uchat-sync`)
     uchatRealtime.connect();
@@ -598,6 +841,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       if (evt.source === 'postgres_changes' && t === 'messages' && evt.record) {
         const msg = evt.record as unknown as Message;
         if (msg.id && msg.conversation_id) {
+          const isNewIncoming =
+            msg.sender_id !== myUid &&
+            !msg.deleted &&
+            !knownIncomingMsgIdsRef.current.has(msg.id);
+          knownIncomingMsgIdsRef.current.add(msg.id);
+
           localDb.putMessages([msg]).catch(() => {});
           setMessagesByConv((prev) => {
             const list = prev[msg.conversation_id] ?? [];
@@ -609,21 +858,36 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 );
             return { ...prev, [msg.conversation_id]: next };
           });
-          if (evt.eventType === 'INSERT') {
+
+          if (msg.sender_id !== myUid) {
+            setIncomingByConv((prev) => ({
+              ...prev,
+              [msg.conversation_id]: {
+                ...(prev[msg.conversation_id] ?? {}),
+                [msg.id]: msg,
+              },
+            }));
+          }
+
+          if (selectedConvRef.current === msg.conversation_id && !document.hidden) {
+            void markConversationReadAndDelivered(msg.conversation_id, [msg]);
+          } else if (evt.eventType === 'INSERT' || isNewIncoming) {
             notifyNewMessage(msg);
           }
-          if (selectedConvRef.current === msg.conversation_id) {
-            markConversationReadAndDelivered(msg.conversation_id, [msg]);
-          }
         }
-        refreshConversationsAndPrefs();
+        void refreshConversationsAndPrefs();
         return;
       }
 
       if (t === 'messages' || t === 'conversations' || t === 'chat_prefs' || t === 'all') {
-        refreshConversationsAndPrefs();
+        void refreshConversationsAndPrefs().then((convs) => {
+          const ids = convs.map((c) => c.id);
+          if (ids.length > 0) {
+            void syncIncomingUnreadMessages(ids, true);
+          }
+        });
         if (selectedConvRef.current) {
-          loadMessagesForConversation(selectedConvRef.current, false);
+          void loadMessagesForConversation(selectedConvRef.current, false);
         }
       }
 
@@ -632,13 +896,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         if (rec?.id) {
           localDb.putProfiles([rec]).catch(() => {});
           setProfilesById((prev) => ({ ...prev, [rec.id]: rec }));
+        } else {
+          const uids = [myUid, ...conversationsRef.current.flatMap((c) => c.member_uids || [])];
+          void ensureProfilesLoaded(uids, true);
         }
       }
 
       if (t === 'channels' || t === 'followed_channels' || t === 'channel_posts') {
-        refreshChannels();
+        void refreshChannels();
         if (selectedChannelRef.current) {
-          loadPostsForChannel(selectedChannelRef.current);
+          void loadPostsForChannel(selectedChannelRef.current);
         }
       }
 
@@ -647,9 +914,26 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       }
 
       if (t === 'calls') {
-        refreshCalls();
+        void refreshCalls();
       }
     });
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && selectedConvRef.current) {
+        void markConversationReadAndDelivered(selectedConvRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    // Gently request browser notification permission on first user interaction if not yet asked
+    const requestNotificationOnGesture = () => {
+      if (notifPromptRequestedRef.current) return;
+      notifPromptRequestedRef.current = true;
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', requestNotificationOnGesture, { once: true });
 
     const handleBeforeUnload = () => {
       // Best-effort offline timestamp
@@ -660,16 +944,20 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     return () => {
       active = false;
       window.clearInterval(historyPollInterval);
+      window.clearInterval(unreadPollInterval);
       if (historyBannerTimerRef.current !== null) {
         window.clearTimeout(historyBannerTimerRef.current);
         historyBannerTimerRef.current = null;
       }
       unsubStatus();
       unsubEvents();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pointerdown', requestNotificationOnGesture);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       uchatRealtime.disconnect();
     };
   }, [
+    ensureProfilesLoaded,
     loadMessagesForConversation,
     loadPostsForChannel,
     markConversationReadAndDelivered,
@@ -679,6 +967,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     refreshCalls,
     refreshChannels,
     refreshConversationsAndPrefs,
+    syncIncomingUnreadMessages,
     webrtc.syncCallsNow,
   ]);
 
@@ -706,12 +995,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     };
   }, [onSessionEnded]);
 
-  // Load messages when selecting conversation
+  // Load messages & mark as read immediately when selecting conversation
   useEffect(() => {
     if (selectedConversationId) {
-      loadMessagesForConversation(selectedConversationId, true);
+      void markConversationReadAndDelivered(selectedConversationId);
+      void loadMessagesForConversation(selectedConversationId, true);
     }
-  }, [loadMessagesForConversation, selectedConversationId]);
+  }, [loadMessagesForConversation, markConversationReadAndDelivered, selectedConversationId]);
 
   // Load posts when selecting channel
   useEffect(() => {
@@ -719,6 +1009,55 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       loadPostsForChannel(selectedChannelId);
     }
   }, [loadPostsForChannel, selectedChannelId]);
+
+  // WhatsApp-style unread counts per conversation (combining chat_prefs.unread_count & unread incoming messages)
+  const unreadCountByConv = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const conv of conversations) {
+      const prefUnread = Math.max(0, chatPrefsById[conv.id]?.unread_count ?? 0);
+
+      const mergedIncoming = new Map<string, Message | IncomingMessageSummary>();
+      for (const summary of Object.values(incomingByConv[conv.id] ?? {})) {
+        mergedIncoming.set(summary.id, summary);
+      }
+      for (const m of messagesByConv[conv.id] ?? []) {
+        if (m.sender_id !== myUid) {
+          mergedIncoming.set(m.id, m);
+        }
+      }
+
+      let unseenByReadBy = 0;
+      for (const m of mergedIncoming.values()) {
+        if (m.sender_id === myUid || m.deleted) continue;
+        if (locallyReadMsgIds.has(m.id)) continue;
+        const readBy = Array.isArray(m.read_by) ? m.read_by : [];
+        if (!readBy.includes(myUid)) {
+          unseenByReadBy += 1;
+        }
+      }
+
+      counts[conv.id] = Math.max(prefUnread, unseenByReadBy);
+    }
+    return counts;
+  }, [chatPrefsById, conversations, incomingByConv, locallyReadMsgIds, messagesByConv, myUid]);
+
+  const totalUnread = useMemo(() => {
+    let sum = 0;
+    for (const conv of conversations) {
+      const pref = chatPrefsById[conv.id];
+      if (pref?.archived || pref?.hidden) continue;
+      sum += unreadCountByConv[conv.id] ?? 0;
+    }
+    return sum;
+  }, [chatPrefsById, conversations, unreadCountByConv]);
+
+  // Reflect total unread count in the browser tab title
+  useEffect(() => {
+    document.title = totalUnread > 0 ? `(${totalUnread}) UChat Web` : 'UChat Web';
+    return () => {
+      document.title = 'UChat Web';
+    };
+  }, [totalUnread]);
 
   const selectedConversation = useMemo(
     () => conversations.find((c) => c.id === selectedConversationId) ?? null,
@@ -778,6 +1117,25 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         forwarded?: boolean;
       }
     ) => {
+      // Prevent sending messages into read-only official chats (Admin / Affiliate / Service Notification)
+      if (conv.kind === 'direct') {
+        const peerUid = getPeerUid(conv, myUid);
+        if (peerUid && peerUid !== myUid) {
+          const peerProfile = profilesRef.current[peerUid];
+          const convName = getConversationDisplayName(conv, myUid, profilesRef.current);
+          if (
+            isOfficialRestrictedAccount(
+              peerProfile,
+              peerUid,
+              convName,
+              conv.member_usernames?.[peerUid]
+            )
+          ) {
+            return;
+          }
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const msgId = generateUuid();
       const senderName = myProfile?.display_name || sessionUser.display_name || sessionUser.username;
@@ -1004,11 +1362,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       admin_uids: [myUid, peer.id],
       member_names: {
         [myUid]: myName,
-        [peer.id]: peer.display_name || peer.username,
+        [peer.id]: peer.display_name || peer.username || 'UChat User',
       },
       member_usernames: {
         [myUid]: myUsername,
-        [peer.id]: peer.username,
+        [peer.id]: peer.username || '',
       },
       created_by: myUid,
     });
@@ -1029,8 +1387,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const memberNames: Record<string, string> = { [myUid]: myName };
     const memberUsernames: Record<string, string> = { [myUid]: myUsername };
     for (const m of members) {
-      memberNames[m.id] = m.display_name || m.username;
-      memberUsernames[m.id] = m.username;
+      memberNames[m.id] = m.display_name || m.username || 'UChat User';
+      memberUsernames[m.id] = m.username || '';
     }
 
     const created = await api.createConversation({
@@ -1170,6 +1528,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           onChangeTab={(tab) => setActiveTab(tab)}
           conversations={conversations}
           chatPrefsById={chatPrefsById}
+          unreadCountByConv={unreadCountByConv}
+          totalUnread={totalUnread}
           profilesById={profilesById}
           selectedConversationId={selectedConversationId}
           onSelectConversation={(id) => {
@@ -1185,7 +1545,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           }}
           onToggleFollowChannel={handleToggleFollowChannel}
           calls={calls}
-          onStartCall={(peerId, callType) => webrtc.startCall(peerId, callType)}
+          onStartCall={(peerId, callType) => {
+            const peerProfile = profilesRef.current[peerId];
+            if (isOfficialRestrictedAccount(peerProfile, peerId, peerProfile?.display_name)) {
+              return;
+            }
+            webrtc.startCall(peerId, callType);
+          }}
           onOpenNewChat={() => setShowNewChat(true)}
           onOpenCreateChannel={() => setShowCreateChannel(true)}
           onOpenSettings={() => setShowSettings(true)}

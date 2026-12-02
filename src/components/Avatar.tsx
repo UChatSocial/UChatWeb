@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { getAvatarColorClass, getInitials, isSafeMediaUrl } from '../lib/utils';
+import React, { useEffect, useState } from 'react';
+import { getAvatarColorClass, getInitials, isSafeAvatarUrl } from '../lib/utils';
+import { UChatLogo } from './UChatLogo';
 
 interface AvatarProps {
   src?: string | null;
@@ -7,6 +8,7 @@ interface AvatarProps {
   seed?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   online?: boolean;
+  isServiceAccount?: boolean;
   className?: string;
 }
 
@@ -24,15 +26,28 @@ export const Avatar: React.FC<AvatarProps> = ({
   seed,
   size = 'md',
   online,
+  isServiceAccount = false,
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
-  const validSrc = !imgFailed && isSafeMediaUrl(src) ? src! : null;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
+  const validSrc = !isServiceAccount && !imgFailed && isSafeAvatarUrl(src) ? src!.trim() : null;
   const colorClass = getAvatarColorClass(seed || name || 'uchat');
 
   return (
     <div className={`relative shrink-0 ${className}`}>
-      {validSrc ? (
+      {isServiceAccount ? (
+        <div
+          aria-label={name}
+          className={`${SIZE_MAP[size]} overflow-hidden rounded-full bg-[#0B2416] ring-1 ring-black/10 select-none dark:ring-white/15`}
+        >
+          <UChatLogo className="h-full w-full" />
+        </div>
+      ) : validSrc ? (
         <img
           src={validSrc}
           alt={name}
@@ -48,7 +63,7 @@ export const Avatar: React.FC<AvatarProps> = ({
           {getInitials(name)}
         </div>
       )}
-      {online && (
+      {online && !isServiceAccount && (
         <span
           aria-label="Online"
           className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full bg-[#25D366] ring-2 ring-white dark:ring-[#0D1612]"

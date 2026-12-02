@@ -28,15 +28,34 @@ export interface QrClaimResult {
 
 export interface Profile {
   id: string;
-  username: string;
-  username_lower: string;
-  display_name: string;
+  username: string | null;
+  username_lower: string | null;
+  display_name: string | null;
   about: string | null;
   avatar_url: string | null;
   online: boolean;
   last_seen: string | null;
   read_receipts: boolean;
   discoverable: boolean;
+  is_admin?: boolean;
+  is_affiliate?: boolean;
+  is_service_account?: boolean;
+  is_verified?: boolean;
+  no_replies_allowed?: boolean;
+  disable_replies?: boolean;
+}
+
+export interface IncomingMessageSummary {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  sender_name?: string | null;
+  message_type?: MessageType | string;
+  text?: string | null;
+  read_by?: string[] | null;
+  delivered_to?: string[] | null;
+  deleted?: boolean;
+  created_at: string;
 }
 
 export type ConversationKind = 'direct' | 'group';

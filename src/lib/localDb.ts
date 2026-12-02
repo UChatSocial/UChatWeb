@@ -129,6 +129,15 @@ export const localDb = {
     }
   },
 
+  async getAllMessages(): Promise<Message[]> {
+    try {
+      const db = await getDb();
+      return await db.getAll('messages');
+    } catch {
+      return [];
+    }
+  },
+
   async putMessages(messages: Message[]): Promise<void> {
     if (!messages.length) return;
     try {

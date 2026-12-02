@@ -15,14 +15,17 @@ import {
   Trash2,
   UserRound,
 } from 'lucide-react';
-import type { Message } from '../types/uchat';
+import type { Message, Profile } from '../types/uchat';
 import {
   formatMessageTime,
   isSafeExternalUrl,
   isSafeImageDataUrl,
   isSafeMediaUrl,
+  isServiceAccount,
+  isVerifiedAccount,
   normalizeReactions,
 } from '../lib/utils';
+import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -33,6 +36,8 @@ interface MessageBubbleProps {
   isOwn: boolean;
   isGroup: boolean;
   myUserId: string;
+  senderProfile?: Profile;
+  repliesDisabled?: boolean;
   onReply: (msg: Message) => void;
   onReact: (msg: Message, emoji: string) => void;
   onStar: (msg: Message) => void;
@@ -70,6 +75,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   isOwn,
   isGroup,
   myUserId,
+  senderProfile,
+  repliesDisabled = false,
   onReply,
   onReact,
   onStar,
@@ -89,6 +96,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const hasInlineDataImage = isSafeImageDataUrl(message.media_url);
   const showImagePreview =
     hasInlineDataImage || (message.message_type === 'image' && isSafeMediaUrl(message.media_url));
+  const isSenderService = isServiceAccount(senderProfile, message.sender_id, message.sender_name);
+  const isSenderVerified = isVerifiedAccount(senderProfile, message.sender_id, message.sender_name);
+  const resolvedSenderName =
+    senderProfile?.display_name ||
+    message.sender_name ||
+    (isSenderService ? 'Service Notification' : senderProfile?.username ? `@${senderProfile.username}` : null);
+  const showSenderHeader = !isOwn && Boolean(resolvedSenderName) && (isGroup || isSenderVerified);
 
   const handleCopy = () => {
     if (message.text) {
@@ -121,14 +135,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             >
               <SmilePlus className="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={() => onReply(message)}
-              title="Reply"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
-            >
-              <Reply className="h-3.5 w-3.5" />
-            </button>
+            {!repliesDisabled && (
+              <button
+                type="button"
+                onClick={() => onReply(message)}
+                title="Reply"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
+              >
+                <Reply className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onStar(message)}
@@ -211,10 +227,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               : 'rounded-bl-sm border border-[#DCE6E0] bg-white text-[#0D2016] dark:border-[#1B2B22] dark:bg-[#131F19] dark:text-[#E6F1EA]'
           } ${message._failed ? 'ring-1 ring-red-500/60' : ''}`}
         >
-          {/* Sender Name in Groups */}
-          {isGroup && !isOwn && message.sender_name && (
-            <div className="mb-1 text-xs font-semibold text-[#0E7A3E] dark:text-[#4EE284]">
-              {message.sender_name}
+          {/* Sender Name (Groups & Verified Official Accounts) */}
+          {showSenderHeader && (
+            <div className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#0E7A3E] dark:text-[#4EE284]">
+              <span className="truncate">{resolvedSenderName}</span>
+              {isSenderVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
             </div>
           )}
 

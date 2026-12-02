@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Info,
   Loader2,
+  Lock,
   Mic,
   Paperclip,
   Phone,
@@ -34,12 +35,18 @@ import {
   getConversationAvatar,
   getConversationDisplayName,
   getPeerUid,
+  isAdminAccount,
+  isAffiliateAccount,
+  isOfficialRestrictedAccount,
   isSafeImageDataUrl,
   isSafeMediaUrl,
+  isServiceAccount,
   isTypingActive,
+  isVerifiedAccount,
 } from '../lib/utils';
 import { Avatar } from './Avatar';
 import { MessageBubble } from './MessageBubble';
+import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceRecorderBar } from './VoiceRecorderBar';
 
 const COMPOSER_EMOJIS = [
@@ -118,9 +125,29 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const avatarUrl = getConversationAvatar(conversation, myUserId, profilesById);
   const peerUid = getPeerUid(conversation, myUserId);
   const peerProfile = peerUid ? profilesById[peerUid] : undefined;
-  const typing = isTypingActive(conversation, myUserId);
+  const peerUsernameFallback = peerUid ? conversation.member_usernames?.[peerUid] : null;
+  const isDirectPeer = conversation.kind === 'direct' && Boolean(peerUid) && peerUid !== myUserId;
+  const isPeerService =
+    conversation.kind === 'direct' && isServiceAccount(peerProfile, peerUid, displayName);
+  const isPeerAdmin =
+    conversation.kind === 'direct' && isAdminAccount(peerProfile, peerUsernameFallback);
+  const isPeerAffiliate = conversation.kind === 'direct' && isAffiliateAccount(peerProfile);
+  const isPeerVerified =
+    conversation.kind === 'direct' &&
+    isVerifiedAccount(peerProfile, peerUid, displayName, peerUsernameFallback);
+  const isOfficialChat =
+    isDirectPeer &&
+    isOfficialRestrictedAccount(peerProfile, peerUid, displayName, peerUsernameFallback);
+  const peerUsername = (peerProfile?.username || peerUsernameFallback || '').trim().replace(/^@+/, '');
+  const typing = !isOfficialChat && isTypingActive(conversation, myUserId);
 
   const subtitle = useMemo(() => {
+    if (isPeerService) {
+      return 'Official UChat notification';
+    }
+    if (isPeerAdmin || isPeerAffiliate) {
+      return peerUsername ? `@${peerUsername}` : 'Official account';
+    }
     if (typing) {
       if (conversation.kind === 'group' && conversation.typing_uid) {
         const typerName =
@@ -136,7 +163,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       return `${count} ${count === 1 ? 'member' : 'members'}`;
     }
     return formatLastSeen(peerProfile?.online, peerProfile?.last_seen);
-  }, [conversation, peerProfile, profilesById, typing]);
+  }, [conversation, isPeerAdmin, isPeerAffiliate, isPeerService, peerProfile, peerUsername, profilesById, typing]);
 
   // Reset composer state on conversation switch
   useEffect(() => {
@@ -205,6 +232,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   );
 
   const handleSubmit = async () => {
+    if (isOfficialChat) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
 
@@ -235,6 +263,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     e: React.ChangeEvent<HTMLInputElement>,
     type: 'image' | 'video' | 'document'
   ) => {
+    if (isOfficialChat) return;
     const file = e.target.files?.[0];
     e.target.value = '';
     setShowAttachMenu(false);
@@ -295,13 +324,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 name={displayName}
                 seed={conversation.id}
                 size="md"
-                online={conversation.kind === 'direct' ? Boolean(peerProfile?.online) : undefined}
+                isServiceAccount={isPeerService}
+                online={
+                  conversation.kind === 'direct' && !isOfficialChat
+                    ? Boolean(peerProfile?.online)
+                    : undefined
+                }
               />
               <div className="min-w-0">
-                <h2 className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">{displayName}</h2>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">
+                    {displayName}
+                  </h2>
+                  {isPeerVerified && <VerifiedBadge className="h-4 w-4" />}
+                </div>
                 <p
                   className={`truncate text-xs ${
-                    typing ? 'font-medium text-[#118746] dark:text-[#25D366]' : 'text-[#547060] dark:text-[#84A190]'
+                    typing
+                      ? 'font-medium text-[#118746] dark:text-[#25D366]'
+                      : isPeerAdmin || isPeerAffiliate
+                      ? 'font-mono text-[#118746] dark:text-[#25D366]'
+                      : 'text-[#547060] dark:text-[#84A190]'
                   }`}
                 >
                   {subtitle}
@@ -311,7 +354,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {conversation.kind === 'direct' && peerUid && peerUid !== myUserId && (
+            {conversation.kind === 'direct' && peerUid && peerUid !== myUserId && !isOfficialChat && (
               <>
                 <button
                   type="button"
@@ -433,7 +476,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       isOwn={msg.sender_id === myUserId}
                       isGroup={conversation.kind === 'group'}
                       myUserId={myUserId}
+                      senderProfile={profilesById[msg.sender_id]}
+                      repliesDisabled={isOfficialChat}
                       onReply={(m) => {
+                        if (isOfficialChat) return;
                         setEditingMsg(null);
                         setReplyTo(m);
                         inputRef.current?.focus();
@@ -478,192 +524,208 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
         {/* Composer Area */}
         <footer className="relative shrink-0 border-t border-[#DCE6E0] bg-white px-4 py-3 dark:border-[#192A21] dark:bg-[#0D1612]">
-          {/* Reply or Edit Preview Strip */}
-          {(replyTo || editingMsg) && (
-            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-[#D4E2DA] bg-[#F4F9F6] px-3.5 py-2 dark:border-[#22392B] dark:bg-[#111E17]">
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-[#118746] dark:text-[#25D366]">
-                  {editingMsg
-                    ? 'Editing message'
-                    : `Replying to ${replyTo?.sender_id === myUserId ? 'yourself' : replyTo?.sender_name || displayName}`}
-                </div>
-                <div className="mt-0.5 truncate text-xs text-[#4E6B5A] dark:text-[#9BB7A6]">
-                  {editingMsg ? editingMsg.text : replyTo?.text || replyTo?.media_name || replyTo?.message_type}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setReplyTo(null);
-                  setEditingMsg(null);
-                  if (editingMsg) setDraft('');
-                }}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E4EFE8] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#1B2E24] dark:hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+          {isOfficialChat ? (
+            <div
+              role="status"
+              className="flex items-center justify-center gap-2 rounded-xl border border-[#D4E2DA] bg-[#F4F8F5] px-4 py-2.5 text-center text-xs font-medium text-[#4A6757] dark:border-[#1D3126] dark:bg-[#101C15] dark:text-[#96B3A2]"
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[#5C7A69] dark:text-[#7B9987]" />
+              <span>
+                {isPeerService
+                  ? 'Official UChat notification — replies are disabled'
+                  : 'Replies are disabled for this official account'}
+              </span>
             </div>
-          )}
-
-          {/* Emoji Popover */}
-          {showEmojiMenu && (
-            <div className="absolute bottom-18 left-4 z-30 grid w-64 grid-cols-8 gap-1 rounded-xl border border-[#DCE6E0] bg-white p-2.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
-              {COMPOSER_EMOJIS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  onClick={() => {
-                    setDraft((prev) => prev + emoji);
-                    inputRef.current?.focus();
-                  }}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-[#EAF4EE] dark:hover:bg-[#1A2F23]"
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Attachment Menu */}
-          {showAttachMenu && (
-            <div className="absolute bottom-18 left-14 z-30 w-48 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
-              <button
-                type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-              >
-                <ImageIcon className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
-                <span>Photo</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => videoInputRef.current?.click()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-              >
-                <Video className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                <span>Video</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => docInputRef.current?.click()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-              >
-                <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <span>Document</span>
-              </button>
-            </div>
-          )}
-
-          {/* Hidden File Inputs */}
-          <input
-            ref={imageInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => handleFileChange(e, 'image')}
-          />
-          <input
-            ref={videoInputRef}
-            type="file"
-            accept="video/*"
-            className="hidden"
-            onChange={(e) => handleFileChange(e, 'video')}
-          />
-          <input
-            ref={docInputRef}
-            type="file"
-            className="hidden"
-            onChange={(e) => handleFileChange(e, 'document')}
-          />
-
-          <div className="flex items-end gap-2">
-            {recordingVoice ? (
-              <VoiceRecorderBar
-                onCancel={() => setRecordingVoice(false)}
-                onSendVoice={async (blob, durationSec, waveform) => {
-                  await onSendMedia(
-                    blob,
-                    'voice',
-                    {
-                      fileName: blob.type.includes('mp4') ? 'voice.m4a' : 'voice.webm',
-                      durationSec,
-                      waveform,
-                    },
-                    replyTo
-                  );
-                  setReplyTo(null);
-                  setRecordingVoice(false);
-                  bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-                }}
-              />
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowEmojiMenu((v) => !v);
-                    setShowAttachMenu(false);
-                  }}
-                  title="Emoji"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
-                >
-                  <Smile className="h-5 w-5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAttachMenu((v) => !v);
-                    setShowEmojiMenu(false);
-                  }}
-                  disabled={uploadingMedia}
-                  title="Attach photo, video, or document"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-40 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
-                >
-                  {uploadingMedia ? (
-                    <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
-                  ) : (
-                    <Paperclip className="h-5 w-5" />
-                  )}
-                </button>
-
-                <div className="flex flex-1 items-center rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1E3226] dark:bg-[#121F18] dark:focus-within:border-[#25D366]/60 dark:focus-within:bg-[#121F18]">
-                  <textarea
-                    ref={inputRef}
-                    rows={1}
-                    value={draft}
-                    onChange={(e) => {
-                      setDraft(e.target.value);
-                      onTypingActivity();
+          ) : (
+            <>
+              {/* Reply or Edit Preview Strip */}
+              {(replyTo || editingMsg) && (
+                <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-[#D4E2DA] bg-[#F4F9F6] px-3.5 py-2 dark:border-[#22392B] dark:bg-[#111E17]">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#118746] dark:text-[#25D366]">
+                      {editingMsg
+                        ? 'Editing message'
+                        : `Replying to ${replyTo?.sender_id === myUserId ? 'yourself' : replyTo?.sender_name || displayName}`}
+                    </div>
+                    <div className="mt-0.5 truncate text-xs text-[#4E6B5A] dark:text-[#9BB7A6]">
+                      {editingMsg ? editingMsg.text : replyTo?.text || replyTo?.media_name || replyTo?.message_type}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyTo(null);
+                      setEditingMsg(null);
+                      if (editingMsg) setDraft('');
                     }}
-                    onKeyDown={handleKeyDown}
-                    placeholder={editingMsg ? 'Update message…' : 'Type a message'}
-                    className="max-h-32 w-full resize-none bg-transparent text-sm leading-6 text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#648170]"
-                  />
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E4EFE8] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#1B2E24] dark:hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
+              )}
 
-                {draft.trim().length > 0 ? (
+              {/* Emoji Popover */}
+              {showEmojiMenu && (
+                <div className="absolute bottom-18 left-4 z-30 grid w-64 grid-cols-8 gap-1 rounded-xl border border-[#DCE6E0] bg-white p-2.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
+                  {COMPOSER_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => prev + emoji);
+                        inputRef.current?.focus();
+                      }}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-[#EAF4EE] dark:hover:bg-[#1A2F23]"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Attachment Menu */}
+              {showAttachMenu && (
+                <div className="absolute bottom-18 left-14 z-30 w-48 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
                   <button
                     type="button"
-                    onClick={handleSubmit}
-                    title={editingMsg ? 'Save edit' : 'Send message'}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#25D366] text-[#061A0E] transition-colors hover:bg-[#20BD5A]"
+                    onClick={() => imageInputRef.current?.click()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
                   >
-                    <Send className="h-4.5 w-4.5" />
+                    <ImageIcon className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
+                    <span>Photo</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => videoInputRef.current?.click()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
+                  >
+                    <Video className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                    <span>Video</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => docInputRef.current?.click()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
+                  >
+                    <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                    <span>Document</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Hidden File Inputs */}
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handleFileChange(e, 'image')}
+              />
+              <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={(e) => handleFileChange(e, 'video')}
+              />
+              <input
+                ref={docInputRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => handleFileChange(e, 'document')}
+              />
+
+              <div className="flex items-end gap-2">
+                {recordingVoice ? (
+                  <VoiceRecorderBar
+                    onCancel={() => setRecordingVoice(false)}
+                    onSendVoice={async (blob, durationSec, waveform) => {
+                      await onSendMedia(
+                        blob,
+                        'voice',
+                        {
+                          fileName: blob.type.includes('mp4') ? 'voice.m4a' : 'voice.webm',
+                          durationSec,
+                          waveform,
+                        },
+                        replyTo
+                      );
+                      setReplyTo(null);
+                      setRecordingVoice(false);
+                      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                  />
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setRecordingVoice(true)}
-                    title="Record voice note"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E6F6EC] text-[#0E7A3E] transition-colors hover:bg-[#D4EEDF] dark:bg-[#15281E] dark:text-[#25D366] dark:hover:bg-[#1B3527]"
-                  >
-                    <Mic className="h-5 w-5" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmojiMenu((v) => !v);
+                        setShowAttachMenu(false);
+                      }}
+                      title="Emoji"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
+                    >
+                      <Smile className="h-5 w-5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAttachMenu((v) => !v);
+                        setShowEmojiMenu(false);
+                      }}
+                      disabled={uploadingMedia}
+                      title="Attach photo, video, or document"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-40 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
+                    >
+                      {uploadingMedia ? (
+                        <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
+                      ) : (
+                        <Paperclip className="h-5 w-5" />
+                      )}
+                    </button>
+
+                    <div className="flex flex-1 items-center rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1E3226] dark:bg-[#121F18] dark:focus-within:border-[#25D366]/60 dark:focus-within:bg-[#121F18]">
+                      <textarea
+                        ref={inputRef}
+                        rows={1}
+                        value={draft}
+                        onChange={(e) => {
+                          setDraft(e.target.value);
+                          onTypingActivity();
+                        }}
+                        onKeyDown={handleKeyDown}
+                        placeholder={editingMsg ? 'Update message…' : 'Type a message'}
+                        className="max-h-32 w-full resize-none bg-transparent text-sm leading-6 text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#648170]"
+                      />
+                    </div>
+
+                    {draft.trim().length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={handleSubmit}
+                        title={editingMsg ? 'Save edit' : 'Send message'}
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#25D366] text-[#061A0E] transition-colors hover:bg-[#20BD5A]"
+                      >
+                        <Send className="h-4.5 w-4.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setRecordingVoice(true)}
+                        title="Record voice note"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E6F6EC] text-[#0E7A3E] transition-colors hover:bg-[#D4EEDF] dark:bg-[#15281E] dark:text-[#25D366] dark:hover:bg-[#1B3527]"
+                      >
+                        <Mic className="h-5 w-5" />
+                      </button>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </div>
+              </div>
+            </>
+          )}
         </footer>
       </div>
 
@@ -690,13 +752,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 name={displayName}
                 seed={conversation.id}
                 size="xl"
-                online={conversation.kind === 'direct' ? Boolean(peerProfile?.online) : undefined}
+                isServiceAccount={isPeerService}
+                online={
+                  conversation.kind === 'direct' && !isOfficialChat
+                    ? Boolean(peerProfile?.online)
+                    : undefined
+                }
               />
-              <h4 className="mt-3.5 text-base font-bold text-[#0D2016] dark:text-white">{displayName}</h4>
-              {conversation.kind === 'direct' && peerProfile?.username && (
-                <p className="mt-0.5 font-mono text-xs text-[#118746] dark:text-[#25D366]">@{peerProfile.username}</p>
+              <div className="mt-3.5 flex items-center justify-center gap-1.5">
+                <h4 className="text-base font-bold text-[#0D2016] dark:text-white">{displayName}</h4>
+                {isPeerVerified && <VerifiedBadge className="h-4 w-4" />}
+              </div>
+              {conversation.kind === 'direct' && !isPeerService && peerUsername && (
+                <p className="mt-0.5 font-mono text-xs text-[#118746] dark:text-[#25D366]">@{peerUsername}</p>
               )}
-              <p className="mt-1.5 text-xs text-[#547060] dark:text-[#88A594]">{subtitle}</p>
+              {!(isPeerAdmin || isPeerAffiliate) && (
+                <p className="mt-1.5 text-xs text-[#547060] dark:text-[#88A594]">{subtitle}</p>
+              )}
             </div>
 
             {(peerProfile?.about || conversation.description) && (
@@ -759,14 +831,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       uid === myUserId
                         ? 'You'
                         : p?.display_name || conversation.member_names?.[uid] || uid.slice(0, 8);
+                    const memberIsService = isServiceAccount(p, uid, name);
+                    const memberIsVerified = isVerifiedAccount(
+                      p,
+                      uid,
+                      name,
+                      conversation.member_usernames?.[uid]
+                    );
                     const isAdmin = conversation.admin_uids?.includes(uid);
                     return (
                       <div key={uid} className="flex items-center justify-between gap-2.5 py-1">
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <Avatar src={p?.avatar_url} name={name} seed={uid} size="xs" />
+                          <Avatar
+                            src={p?.avatar_url}
+                            name={name}
+                            seed={uid}
+                            size="xs"
+                            isServiceAccount={memberIsService}
+                          />
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-[#0D2016] dark:text-white">{name}</div>
-                            {p?.username && (
+                            <div className="flex items-center gap-1">
+                              <span className="truncate text-xs font-medium text-[#0D2016] dark:text-white">
+                                {name}
+                              </span>
+                              {memberIsVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
+                            </div>
+                            {p?.username && !memberIsService && (
                               <div className="truncate font-mono text-[11px] text-[#547060] dark:text-[#7D9A89]">
                                 @{p.username}
                               </div>

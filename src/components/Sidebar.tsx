@@ -38,12 +38,16 @@ import {
   getConversationDisplayName,
   getLastMessagePreview,
   getPeerUid,
+  isOfficialRestrictedAccount,
+  isServiceAccount,
   isTypingActive,
+  isVerifiedAccount,
 } from '../lib/utils';
 import type { ThemeMode } from '../hooks/useTheme';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAControls';
 import { UChatLogo } from './UChatLogo';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface SidebarProps {
   sessionUser: SessionUser;
@@ -52,6 +56,8 @@ interface SidebarProps {
   onChangeTab: (tab: SidebarTab) => void;
   conversations: Conversation[];
   chatPrefsById: Record<string, ChatPref>;
+  unreadCountByConv: Record<string, number>;
+  totalUnread: number;
   profilesById: Record<string, Profile>;
   selectedConversationId: string | null;
   onSelectConversation: (convId: string) => void;
@@ -86,6 +92,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onChangeTab,
   conversations,
   chatPrefsById,
+  unreadCountByConv,
+  totalUnread,
   profilesById,
   selectedConversationId,
   onSelectConversation,
@@ -107,13 +115,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [search, setSearch] = useState('');
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
 
-  const totalUnread = useMemo(() => {
-    return Object.values(chatPrefsById).reduce((acc, pref) => {
-      if (pref.archived || pref.hidden) return acc;
-      return acc + (pref.unread_count || 0);
-    }, 0);
-  }, [chatPrefsById]);
-
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
     return conversations
@@ -121,12 +122,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         const pref = chatPrefsById[conv.id];
         if (pref?.hidden) return false;
         const isArchived = Boolean(pref?.archived);
+        const unread = unreadCountByConv[conv.id] ?? 0;
 
         if (chatFilter === 'archived') {
           if (!isArchived) return false;
         } else {
           if (isArchived) return false;
-          if (chatFilter === 'unread' && !(pref && pref.unread_count > 0)) return false;
+          if (chatFilter === 'unread' && unread <= 0) return false;
           if (chatFilter === 'groups' && conv.kind !== 'group') return false;
           if (chatFilter === 'pinned' && !pref?.pinned) return false;
         }
@@ -146,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
         return tb - ta;
       });
-  }, [chatFilter, chatPrefsById, conversations, profilesById, search, sessionUser.user_id]);
+  }, [chatFilter, chatPrefsById, conversations, profilesById, search, sessionUser.user_id, unreadCountByConv]);
 
   const filteredChannels = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -281,14 +283,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onOpenSettings}
             title={myProfile?.display_name || sessionUser.display_name}
-            className="mt-1 rounded-full ring-2 ring-transparent transition-all hover:ring-[#25D366]/60"
+            className="relative mt-1 rounded-full ring-2 ring-transparent transition-all hover:ring-[#25D366]/60"
           >
             <Avatar
               src={myProfile?.avatar_url ?? sessionUser.avatar_url}
               name={myProfile?.display_name || sessionUser.display_name || sessionUser.username}
               seed={sessionUser.user_id}
               size="sm"
+              isServiceAccount={isServiceAccount(myProfile, sessionUser.user_id)}
             />
+            {isVerifiedAccount(
+              myProfile,
+              sessionUser.user_id,
+              myProfile?.display_name || sessionUser.display_name,
+              myProfile?.username || sessionUser.username
+            ) && (
+              <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-white p-[1px] dark:bg-[#09110D]">
+                <VerifiedBadge className="h-3.5 w-3.5" />
+              </span>
+            )}
           </button>
         </div>
       </nav>
@@ -406,10 +419,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     const name = getConversationDisplayName(conv, sessionUser.user_id, profilesById);
                     const avatar = getConversationAvatar(conv, sessionUser.user_id, profilesById);
                     const peerUid = getPeerUid(conv, sessionUser.user_id);
+                    const peerProfile = peerUid ? profilesById[peerUid] : undefined;
+                    const peerUsernameFallback = peerUid ? conv.member_usernames?.[peerUid] : null;
+                    const isPeerService =
+                      conv.kind === 'direct' && isServiceAccount(peerProfile, peerUid, name);
+                    const isPeerVerified =
+                      conv.kind === 'direct' &&
+                      isVerifiedAccount(peerProfile, peerUid, name, peerUsernameFallback);
+                    const isOfficialPeer =
+                      conv.kind === 'direct' &&
+                      isOfficialRestrictedAccount(peerProfile, peerUid, name, peerUsernameFallback);
                     const peerOnline =
-                      conv.kind === 'direct' && peerUid ? Boolean(profilesById[peerUid]?.online) : false;
-                    const typing = isTypingActive(conv, sessionUser.user_id);
-                    const unread = pref?.unread_count ?? 0;
+                      conv.kind === 'direct' && peerUid && !isOfficialPeer
+                        ? Boolean(peerProfile?.online)
+                        : false;
+                    const typing = !isOfficialPeer && isTypingActive(conv, sessionUser.user_id);
+                    const unread = unreadCountByConv[conv.id] ?? 0;
                     const lastFromMe = conv.last_message_sender_id === sessionUser.user_id;
 
                     return (
@@ -428,14 +453,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           name={name}
                           seed={conv.id}
                           size="md"
-                          online={conv.kind === 'direct' ? peerOnline : undefined}
+                          isServiceAccount={isPeerService}
+                          online={conv.kind === 'direct' && !isOfficialPeer ? peerOnline : undefined}
                         />
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">
-                              {name}
-                            </span>
+                            <div className="flex min-w-0 items-center gap-1">
+                              <span className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">
+                                {name}
+                              </span>
+                              {isPeerVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
+                            </div>
                             <span
                               className={`shrink-0 font-mono text-[11px] tabular-nums ${
                                 unread > 0
@@ -458,7 +487,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                   {lastFromMe && (
                                     <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#5B7C68] dark:text-[#7EA08C]" />
                                   )}
-                                  <span className="truncate text-[#547060] dark:text-[#8AA796]">
+                                  <span
+                                    className={`truncate ${
+                                      unread > 0
+                                        ? 'font-medium text-[#183324] dark:text-[#D5EAE0]'
+                                        : 'text-[#547060] dark:text-[#8AA796]'
+                                    }`}
+                                  >
                                     {getLastMessagePreview(conv)}
                                   </span>
                                 </>
@@ -587,6 +622,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     const peerId = isOutgoing ? call.callee_id : call.caller_id;
                     const peer = profilesById[peerId];
                     const name = peer?.display_name || (peer?.username ? `@${peer.username}` : peerId.slice(0, 8));
+                    const isPeerService = isServiceAccount(peer, peerId, name);
+                    const isPeerVerified = isVerifiedAccount(peer, peerId, name);
+                    const isOfficialPeer = isOfficialRestrictedAccount(peer, peerId, name);
                     const isMissed =
                       !isOutgoing && (call.status === 'rejected' || call.status === 'cancelled' || (call.status === 'ended' && !call.duration_sec));
 
@@ -596,14 +634,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]"
                       >
                         <div className="flex min-w-0 items-center gap-3">
-                          <Avatar src={peer?.avatar_url} name={name} seed={peerId} size="md" />
+                          <Avatar
+                            src={peer?.avatar_url}
+                            name={name}
+                            seed={peerId}
+                            size="md"
+                            isServiceAccount={isPeerService}
+                          />
                           <div className="min-w-0">
-                            <div
-                              className={`truncate text-sm font-semibold ${
-                                isMissed ? 'text-red-600 dark:text-red-400' : 'text-[#0D2016] dark:text-white'
-                              }`}
-                            >
-                              {name}
+                            <div className="flex items-center gap-1">
+                              <span
+                                className={`truncate text-sm font-semibold ${
+                                  isMissed ? 'text-red-600 dark:text-red-400' : 'text-[#0D2016] dark:text-white'
+                                }`}
+                              >
+                                {name}
+                              </span>
+                              {isPeerVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#547060] dark:text-[#82A08E]">
                               {isMissed ? (
@@ -625,24 +672,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onStartCall(peerId, 'audio')}
-                            title="Voice call"
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
-                          >
-                            <Phone className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onStartCall(peerId, 'video')}
-                            title="Video call"
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
-                          >
-                            <Video className="h-4 w-4" />
-                          </button>
-                        </div>
+                        {!isOfficialPeer && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onStartCall(peerId, 'audio')}
+                              title="Voice call"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
+                            >
+                              <Phone className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onStartCall(peerId, 'video')}
+                              title="Video call"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
+                            >
+                              <Video className="h-4 w-4" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

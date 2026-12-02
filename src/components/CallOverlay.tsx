@@ -10,8 +10,9 @@ import {
 } from 'lucide-react';
 import type { ActiveCallState } from '../hooks/useWebRTC';
 import type { Profile } from '../types/uchat';
-import { formatDuration } from '../lib/utils';
+import { formatDuration, isServiceAccount, isVerifiedAccount } from '../lib/utils';
 import { Avatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface CallOverlayProps {
   activeCall: ActiveCallState;
@@ -37,6 +38,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const { call, direction, localStream, remoteStream, isMuted, isCameraOff, elapsedSec, error } =
     activeCall;
   const peerName = peerProfile?.display_name || (peerProfile?.username ? `@${peerProfile.username}` : 'UChat User');
+  const isPeerService = isServiceAccount(peerProfile, activeCall.peerId, peerName);
+  const isPeerVerified = isVerifiedAccount(peerProfile, activeCall.peerId, peerName);
   const isIncomingRinging = direction === 'incoming' && call.status === 'ringing';
   const isVideo = call.call_type === 'video';
 
@@ -72,14 +75,23 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     return (
       <div className="fixed top-5 right-5 z-50 w-80 rounded-2xl border border-[#25D366]/50 bg-white/95 p-5 shadow-2xl backdrop-blur-md dark:border-[#25D366]/40 dark:bg-[#0B1C13]/95">
         <div className="flex items-center gap-3.5">
-          <Avatar src={peerProfile?.avatar_url} name={peerName} seed={activeCall.peerId} size="lg" />
+          <Avatar
+            src={peerProfile?.avatar_url}
+            name={peerName}
+            seed={activeCall.peerId}
+            size="lg"
+            isServiceAccount={isPeerService}
+          />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[#118746] dark:text-[#25D366]">
               <PhoneIncoming className="h-3.5 w-3.5" />
               <span>Incoming {isVideo ? 'video' : 'voice'} call</span>
             </div>
-            <h3 className="mt-0.5 truncate text-base font-bold text-[#0D2016] dark:text-white">{peerName}</h3>
-            {peerProfile?.username && (
+            <div className="mt-0.5 flex items-center gap-1">
+              <h3 className="truncate text-base font-bold text-[#0D2016] dark:text-white">{peerName}</h3>
+              {isPeerVerified && <VerifiedBadge className="h-4 w-4" />}
+            </div>
+            {peerProfile?.username && !isPeerService && (
               <p className="truncate font-mono text-xs text-[#547060] dark:text-[#84A190]">@{peerProfile.username}</p>
             )}
           </div>
