@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { getAvatarColorClass, getInitials, isSafeAvatarUrl } from '../lib/utils';
+import { getAvatarColorClass, getInitials, normalizeAvatarSrc } from '../lib/utils';
 import { UChatLogo } from './UChatLogo';
 
 interface AvatarProps {
@@ -35,7 +35,7 @@ export const Avatar: React.FC<AvatarProps> = ({
     setImgFailed(false);
   }, [src]);
 
-  const validSrc = !isServiceAccount && !imgFailed && isSafeAvatarUrl(src) ? src!.trim() : null;
+  const validSrc = !isServiceAccount && !imgFailed ? normalizeAvatarSrc(src) : null;
   const colorClass = getAvatarColorClass(seed || name || 'uchat');
 
   return (

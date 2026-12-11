@@ -18,6 +18,7 @@ import {
 import type { Message, Profile } from '../types/uchat';
 import {
   formatMessageTime,
+  getMediaDownloadUrl,
   isSafeExternalUrl,
   isSafeImageDataUrl,
   isSafeMediaUrl,
@@ -317,18 +318,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                     </div>
                     <div className="text-[11px] text-[#547060] dark:text-[#8DAA99]">Attachment</div>
                   </div>
-                  {isSafeMediaUrl(message.media_url) && (
-                    <a
-                      href={message.media_url!}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      download={message.media_name || 'document'}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#1E3B2B] hover:bg-[#25D366] hover:text-[#071A0F] dark:bg-[#1A3325] dark:text-[#C8DFD1] dark:hover:bg-[#25D366] dark:hover:text-[#071A0F]"
-                      title="Download document"
-                    >
-                      <Download className="h-4 w-4" />
-                    </a>
-                  )}
+                  {(() => {
+                    const downloadHref = getMediaDownloadUrl(message.media_url, message.media_name);
+                    if (!downloadHref) return null;
+                    return (
+                      <a
+                        href={downloadHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        download={message.media_name || 'document'}
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#1E3B2B] hover:bg-[#25D366] hover:text-[#071A0F] dark:bg-[#1A3325] dark:text-[#C8DFD1] dark:hover:bg-[#25D366] dark:hover:text-[#071A0F]"
+                        title="Download document"
+                      >
+                        <Download className="h-4 w-4" />
+                      </a>
+                    );
+                  })()}
                 </div>
               )}
 

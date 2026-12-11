@@ -1,4 +1,9 @@
 import type { Conversation, Message, Profile } from '../types/uchat';
+import {
+  LEGACY_SUPABASE_STORAGE_MARKER,
+  PROTECTED_STORAGE_PREFIXES,
+  R2_PUBLIC_BASE_URL,
+} from './config';
 
 export function detectBrowserAndOS(): { deviceName: string; platform: string } {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -69,10 +74,81 @@ export function isSafeMediaUrl(url: string | null | undefined): boolean {
 }
 
 /**
- * Validates profile/group avatar URLs, supporting both https/http/blob URLs and safe raster data:image/ URLs.
+ * Validates profile/group avatar URLs, supporting both https/http/blob URLs (including R2 & Supabase)
+ * and safe raster data:image/ URLs.
  */
 export function isSafeAvatarUrl(url: string | null | undefined): boolean {
   return isSafeMediaUrl(url) || isSafeImageDataUrl(url);
+}
+
+/**
+ * Normalizes an avatar URL (trims whitespace and verifies safety for https/r2.dev/Supabase/data:image).
+ */
+export function normalizeAvatarSrc(url: string | null | undefined): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  return isSafeAvatarUrl(trimmed) ? trimmed : null;
+}
+
+export function isR2MediaUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith(R2_PUBLIC_BASE_URL)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname.endsWith('.r2.dev');
+  } catch {
+    return false;
+  }
+}
+
+export function isLegacySupabaseStorageUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  return url.trim().includes(LEGACY_SUPABASE_STORAGE_MARKER);
+}
+
+export function isProtectedStoragePath(objectPath: string): boolean {
+  const normalized = objectPath.replace(/^\/+/, '').toLowerCase();
+  if (!normalized) return true;
+  return PROTECTED_STORAGE_PREFIXES.some((prefix) => {
+    const seg = prefix.replace(/\/+$/, '');
+    return normalized.startsWith(prefix) || normalized.includes(`/${seg}/`);
+  });
+}
+
+/**
+ * Builds a download URL for media or APK releases.
+ * Only appends `?download=<filename>` for legacy Supabase Storage URLs;
+ * Cloudflare R2 URLs are used directly since the Worker already sets `Content-Disposition: attachment`.
+ */
+export function getMediaDownloadUrl(
+  url: string | null | undefined,
+  fileName?: string | null
+): string | null {
+  if (!isSafeMediaUrl(url)) return null;
+  const trimmed = url!.trim();
+  if (isR2MediaUrl(trimmed)) {
+    return trimmed;
+  }
+  if (isLegacySupabaseStorageUrl(trimmed) && fileName && fileName.trim()) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.searchParams.has('download')) {
+        parsed.searchParams.set('download', fileName.trim());
+      }
+      return parsed.toString();
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+export function getApkDownloadUrl(
+  url: string | null | undefined,
+  fileName = 'uchat-latest.apk'
+): string | null {
+  return getMediaDownloadUrl(url, fileName);
 }
 
 export function isSafeExternalUrl(url: string): boolean {

@@ -67,7 +67,13 @@ interface ChatPaneProps {
   onSendMedia: (
     file: Blob,
     messageType: Extract<MessageType, 'image' | 'video' | 'document' | 'voice'>,
-    meta: { fileName?: string; caption?: string; durationSec?: number; waveform?: number[] },
+    meta: {
+      fileName?: string;
+      caption?: string;
+      durationSec?: number;
+      waveform?: number[];
+      onProgress?: (percent: number) => void;
+    },
     replyTo: Message | null
   ) => Promise<void>;
   onEditMessage: (msg: Message, newText: string) => Promise<void>;
@@ -104,6 +110,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showEmojiMenu, setShowEmojiMenu] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -270,13 +277,24 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!file) return;
 
     setUploadingMedia(true);
+    setUploadProgress(0);
     try {
-      await onSendMedia(file, type, { fileName: file.name, caption: draft.trim() || undefined }, replyTo);
+      await onSendMedia(
+        file,
+        type,
+        {
+          fileName: file.name,
+          caption: draft.trim() || undefined,
+          onProgress: (pct) => setUploadProgress(pct),
+        },
+        replyTo
+      );
       setDraft('');
       setReplyTo(null);
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     } finally {
       setUploadingMedia(false);
+      setUploadProgress(null);
     }
   };
 
@@ -677,11 +695,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         setShowEmojiMenu(false);
                       }}
                       disabled={uploadingMedia}
-                      title="Attach photo, video, or document"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-40 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
+                      title={
+                        uploadingMedia && uploadProgress !== null
+                          ? `Uploading (${uploadProgress}%)`
+                          : 'Attach photo, video, or document'
+                      }
+                      className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-70 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
                     >
                       {uploadingMedia ? (
-                        <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
+                        uploadProgress !== null && uploadProgress > 0 && uploadProgress < 100 ? (
+                          <span className="font-mono text-[10px] font-semibold text-[#118746] tabular-nums dark:text-[#25D366]">
+                            {uploadProgress}%
+                          </span>
+                        ) : (
+                          <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
+                        )
                       ) : (
                         <Paperclip className="h-5 w-5" />
                       )}

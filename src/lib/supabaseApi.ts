@@ -15,7 +15,18 @@ import type {
   QrClaimResult,
   QrSession,
 } from '../types/uchat';
-import { generateUuid, sanitizeFileExtension } from './utils';
+import {
+  generateUuid,
+  isProtectedStoragePath,
+  sanitizeFileExtension,
+} from './utils';
+import {
+  LEGACY_SUPABASE_STORAGE_MARKER,
+  MEDIA_API_URL,
+  R2_PUBLIC_BASE_URL,
+} from './config';
+
+export { MEDIA_API_URL, R2_PUBLIC_BASE_URL };
 
 const RAW_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '';
 const RAW_SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ?? '';
@@ -598,60 +609,365 @@ export async function fetchIceCandidates(callId: string): Promise<CallIceCandida
   );
 }
 
-/* ===========================
-   7. STORAGE (uchat-media)
-   =========================== */
+/* =====================================================================
+   7. MEDIA STORAGE (Cloudflare R2 Gateway + Legacy Supabase Dual-Support)
+   ===================================================================== */
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_APK_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB
+
+export type MediaUploadFolder =
+  | 'images'
+  | 'videos'
+  | 'audio'
+  | 'voice'
+  | 'files'
+  | 'documents'
+  | 'avatars'
+  | 'channels'
+  | 'channel_posts';
+
+export interface MediaUploadResult {
+  objectPath: string;
+  publicUrl: string;
+  size: number;
+}
+
+interface R2UploadResponse {
+  ok?: boolean;
+  key?: string;
+  size?: number;
+  url?: string;
+  error?: string;
+  message?: string;
+}
+
+function encodeStorageObjectPath(objectPath: string): string {
+  return objectPath
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+function extractKeyAfterPrefix(url: string, prefix: string): string | null {
+  const idx = url.indexOf(prefix);
+  if (idx === -1) return null;
+  const rawKey = url.slice(idx + prefix.length).split(/[?#]/)[0].replace(/^\/+/, '');
+  if (!rawKey) return null;
+  try {
+    return rawKey
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => decodeURIComponent(seg))
+      .join('/');
+  } catch {
+    return rawKey;
+  }
+}
+
+async function putObjectToR2Gateway(params: {
+  objectPath: string;
+  file: Blob;
+  contentType: string;
+  fileName?: string;
+  onProgress?: (percent: number) => void;
+}): Promise<MediaUploadResult> {
+  if (!inMemorySessionToken) {
+    throw new ApiError('Active UChat session required to upload media.', 401);
+  }
+
+  const normalizedPath = params.objectPath.replace(/^\/+/, '');
+  const uploadUrl = `${MEDIA_API_URL}/upload/${encodeStorageObjectPath(normalizedPath)}`;
+  const contentType = params.contentType || 'application/octet-stream';
+
+  const parseR2Json = (status: number, bodyText: string): MediaUploadResult => {
+    let parsed: R2UploadResponse | null = null;
+    if (bodyText) {
+      try {
+        parsed = JSON.parse(bodyText) as R2UploadResponse;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (status < 200 || status >= 300 || parsed?.ok === false) {
+      const msg =
+        parsed?.error ||
+        parsed?.message ||
+        bodyText ||
+        `Media upload failed (${status})`;
+      throw new ApiError(msg, status || 500);
+    }
+
+    const key = (parsed?.key || normalizedPath).replace(/^\/+/, '');
+    const url = parsed?.url || `${R2_PUBLIC_BASE_URL}${key}`;
+    const size = typeof parsed?.size === 'number' ? parsed.size : params.file.size;
+
+    return {
+      objectPath: key,
+      publicUrl: url,
+      size,
+    };
+  };
+
+  if (params.onProgress) {
+    const onProgress = params.onProgress;
+    return new Promise<MediaUploadResult>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('x-uchat-token', inMemorySessionToken!);
+      xhr.setRequestHeader('Content-Type', contentType);
+      if (params.fileName) {
+        xhr.setRequestHeader('x-file-name', params.fileName);
+      }
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+          onProgress(pct);
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          onProgress(100);
+          resolve(parseR2Json(xhr.status, xhr.responseText || ''));
+        } catch (err) {
+          reject(err);
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new ApiError('Network error while uploading media to Cloudflare R2.', 0));
+      };
+
+      xhr.onabort = () => {
+        reject(new ApiError('Media upload was aborted.', 499));
+      };
+
+      xhr.send(params.file);
+    });
+  }
+
+  const headers: Record<string, string> = {
+    'x-uchat-token': inMemorySessionToken,
+    'Content-Type': contentType,
+  };
+  if (params.fileName) {
+    headers['x-file-name'] = params.fileName;
+  }
+
+  const res = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers,
+    body: params.file,
+  });
+  const text = await res.text().catch(() => '');
+  return parseR2Json(res.status, text);
+}
 
 export async function uploadMedia(
   userId: string,
-  folder: 'images' | 'videos' | 'voice' | 'documents' | 'avatars',
+  folder: MediaUploadFolder,
   file: Blob,
-  fileName?: string
-): Promise<{ objectPath: string; publicUrl: string }> {
-  if (!isSupabaseConfigured()) {
-    throw new ApiError('Supabase is not configured.', 500);
-  }
+  fileName?: string,
+  options?: { onProgress?: (percent: number) => void }
+): Promise<MediaUploadResult> {
   if (file.size > MAX_UPLOAD_BYTES) {
     throw new ApiError('File exceeds the 50 MB upload limit.', 413);
   }
 
-  const defaultExtMap: Record<typeof folder, string> = {
+  const defaultExtMap: Record<MediaUploadFolder, string> = {
     images: 'jpg',
     videos: 'mp4',
+    audio: 'm4a',
     voice: 'webm',
+    files: 'bin',
     documents: 'bin',
     avatars: 'jpg',
+    channels: 'jpg',
+    channel_posts: 'jpg',
   };
   const ext = fileName
     ? sanitizeFileExtension(fileName, defaultExtMap[folder])
     : defaultExtMap[folder];
 
   const objectPath = `${userId}/${folder}/${generateUuid()}.${ext}`;
-  const headers: Record<string, string> = {
-    apikey: SUPABASE_ANON_KEY,
-    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-    'Content-Type': file.type || 'application/octet-stream',
-    'x-upsert': 'true',
-  };
-  if (inMemorySessionToken) {
-    headers['x-uchat-token'] = inMemorySessionToken;
-  }
-
-  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/uchat-media/${objectPath}`, {
-    method: 'POST',
-    headers,
-    body: file,
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new ApiError(errText || `Media upload failed (${res.status})`, res.status);
-  }
-
-  return {
+  return putObjectToR2Gateway({
     objectPath,
-    publicUrl: `${SUPABASE_URL}/storage/v1/object/public/uchat-media/${objectPath}`,
-  };
+    file,
+    contentType: file.type || 'application/octet-stream',
+    onProgress: options?.onProgress,
+  });
+}
+
+export async function uploadApkRelease(
+  file: Blob,
+  fileName = 'uchat-latest.apk',
+  onProgress?: (percent: number) => void
+): Promise<MediaUploadResult> {
+  if (file.size > MAX_APK_UPLOAD_BYTES) {
+    throw new ApiError('APK exceeds the 250 MB upload limit.', 413);
+  }
+
+  const safeFileName = fileName.trim() || 'uchat-latest.apk';
+  return putObjectToR2Gateway({
+    objectPath: 'releases/uchat-latest.apk',
+    file,
+    contentType: 'application/vnd.android.package-archive',
+    fileName: safeFileName,
+    onProgress,
+  });
+}
+
+/**
+ * Deletes a single media object from Cloudflare R2 or legacy Supabase Storage
+ * based on the URL origin/prefix.
+ */
+export async function deleteMediaUrl(mediaUrl: string | null | undefined): Promise<void> {
+  if (!mediaUrl || typeof mediaUrl !== 'string' || !inMemorySessionToken) return;
+  const trimmed = mediaUrl.trim();
+  if (!trimmed) return;
+
+  // 1. Cloudflare R2 public URL
+  if (trimmed.startsWith(R2_PUBLIC_BASE_URL)) {
+    const key = extractKeyAfterPrefix(trimmed, R2_PUBLIC_BASE_URL);
+    if (!key) return;
+
+    const res = await fetch(`${MEDIA_API_URL}/delete/${encodeStorageObjectPath(key)}`, {
+      method: 'DELETE',
+      headers: {
+        'x-uchat-token': inMemorySessionToken,
+      },
+    });
+    if (!res.ok && res.status !== 404) {
+      const errText = await res.text().catch(() => '');
+      throw new ApiError(errText || `R2 media delete failed (${res.status})`, res.status);
+    }
+    return;
+  }
+
+  // 2. Legacy Supabase Storage fallback
+  if (trimmed.includes(LEGACY_SUPABASE_STORAGE_MARKER) && isSupabaseConfigured()) {
+    const key = extractKeyAfterPrefix(trimmed, LEGACY_SUPABASE_STORAGE_MARKER);
+    if (!key) return;
+
+    const headers: Record<string, string> = {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      'x-uchat-token': inMemorySessionToken,
+    };
+
+    const res = await fetch(
+      `${SUPABASE_URL}/storage/v1/object/uchat-media/${encodeStorageObjectPath(key)}`,
+      {
+        method: 'DELETE',
+        headers,
+      }
+    );
+    if (!res.ok && res.status !== 404) {
+      const errText = await res.text().catch(() => '');
+      throw new ApiError(errText || `Legacy media delete failed (${res.status})`, res.status);
+    }
+  }
+}
+
+interface LegacyStorageListEntry {
+  name?: string;
+  id?: string | null;
+}
+
+async function listLegacySupabaseMediaPaths(prefix = '', depth = 0): Promise<string[]> {
+  if (!isSupabaseConfigured() || !inMemorySessionToken || depth > 4) return [];
+
+  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/list/uchat-media`, {
+    method: 'POST',
+    headers: buildHeaders({}, true),
+    body: JSON.stringify({
+      prefix,
+      limit: 1000,
+      offset: 0,
+      sortBy: { column: 'name', order: 'asc' },
+    }),
+  });
+  if (!res.ok) return [];
+
+  const entries = (await res.json().catch(() => [])) as LegacyStorageListEntry[];
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const filesToDelete: string[] = [];
+  for (const entry of entries) {
+    const name = entry?.name?.trim();
+    if (!name) continue;
+    const fullPath = prefix ? `${prefix.replace(/\/+$/, '')}/${name}` : name;
+
+    // Never touch protected prefixes (releases/, avatars/, channels/, channel_posts/)
+    if (isProtectedStoragePath(`${fullPath}/`) || isProtectedStoragePath(fullPath)) {
+      continue;
+    }
+
+    if (!entry.id) {
+      // Folder node -> recurse
+      const nested = await listLegacySupabaseMediaPaths(fullPath, depth + 1);
+      filesToDelete.push(...nested);
+    } else {
+      filesToDelete.push(fullPath);
+    }
+  }
+
+  return filesToDelete;
+}
+
+/**
+ * Purges chat media via Cloudflare R2 Media Gateway (`POST /purge-chat-media`)
+ * and cleans up any remaining legacy Supabase Storage chat media while
+ * strictly protecting `releases/`, `avatars/`, `channels/`, and `channel_posts/`.
+ */
+export async function purgeAllChatMediaViaStorageApi(): Promise<{
+  r2Purged: boolean;
+  legacyDeletedCount: number;
+}> {
+  if (!inMemorySessionToken) {
+    throw new ApiError('Active UChat session required to purge chat media.', 401);
+  }
+
+  let r2Purged = false;
+  const r2Res = await fetch(`${MEDIA_API_URL}/purge-chat-media`, {
+    method: 'POST',
+    headers: {
+      'x-uchat-token': inMemorySessionToken,
+    },
+  });
+  if (!r2Res.ok) {
+    const errText = await r2Res.text().catch(() => '');
+    throw new ApiError(errText || `R2 chat media purge failed (${r2Res.status})`, r2Res.status);
+  }
+  r2Purged = true;
+
+  let legacyDeletedCount = 0;
+  if (isSupabaseConfigured()) {
+    try {
+      const legacyPaths = (await listLegacySupabaseMediaPaths('')).filter(
+        (p) => !isProtectedStoragePath(p)
+      );
+      const CHUNK_SIZE = 100;
+      for (let i = 0; i < legacyPaths.length; i += CHUNK_SIZE) {
+        const chunk = legacyPaths.slice(i, i + CHUNK_SIZE);
+        const delRes = await fetch(`${SUPABASE_URL}/storage/v1/object/uchat-media`, {
+          method: 'DELETE',
+          headers: buildHeaders({}, true),
+          body: JSON.stringify({ prefixes: chunk }),
+        });
+        if (delRes.ok) {
+          legacyDeletedCount += chunk.length;
+        }
+      }
+    } catch {
+      // Legacy cleanup is best-effort once R2 purge succeeds
+    }
+  }
+
+  return { r2Purged, legacyDeletedCount };
 }

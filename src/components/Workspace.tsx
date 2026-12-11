@@ -1233,22 +1233,29 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const handleSendMedia = async (
     file: Blob,
     messageType: Extract<MessageType, 'image' | 'video' | 'document' | 'voice'>,
-    meta: { fileName?: string; caption?: string; durationSec?: number; waveform?: number[] },
+    meta: {
+      fileName?: string;
+      caption?: string;
+      durationSec?: number;
+      waveform?: number[];
+      onProgress?: (percent: number) => void;
+    },
     replyTo: Message | null
   ) => {
     if (!selectedConversation) return;
     const folderMap = {
       image: 'images',
       video: 'videos',
-      voice: 'voice',
-      document: 'documents',
+      voice: 'audio',
+      document: 'files',
     } as const;
 
     const { publicUrl } = await api.uploadMedia(
       myUid,
       folderMap[messageType],
       file,
-      meta.fileName
+      meta.fileName,
+      meta.onProgress ? { onProgress: meta.onProgress } : undefined
     );
 
     await sendMessageRecord(selectedConversation, {
@@ -1285,6 +1292,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }));
     await localDb.putMessages([updated]);
     await api.updateMessage(msg.id, { deleted: true, text: null });
+    if (msg.media_url) {
+      await api.deleteMediaUrl(msg.media_url).catch(() => {});
+    }
     uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
   };
 
@@ -1452,7 +1462,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   ) => {
     let mediaUrl: string | null = null;
     if (imageFile) {
-      const uploaded = await api.uploadMedia(myUid, 'images', imageFile, imageFile.name);
+      const uploaded = await api.uploadMedia(myUid, 'channel_posts', imageFile, imageFile.name);
       mediaUrl = uploaded.publicUrl;
     }
     const post = await api.insertChannelPost({
