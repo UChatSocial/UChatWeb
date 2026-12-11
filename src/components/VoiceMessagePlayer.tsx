@@ -1,12 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { Loader2, Lock, Pause, Play } from 'lucide-react';
 import { formatDuration, isSafeMediaUrl } from '../lib/utils';
+import {
+  getCachedMediaEntry,
+  isLikelyEncryptedUrl,
+  resolveDecryptedMedia,
+} from '../lib/e2eeMedia';
 
 interface VoiceMessagePlayerProps {
+  messageId?: string;
   src: string | null;
+  mediaName?: string | null;
   durationSec: number | null;
   waveform?: number[] | null;
   isOwn: boolean;
+  conversationId?: string;
+  memberUids?: string[];
+  convKind?: string;
+  syncedKeyB64?: string | null;
 }
 
 const DEFAULT_BARS = [
@@ -15,17 +26,110 @@ const DEFAULT_BARS = [
 ];
 
 export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
+  messageId,
   src,
+  mediaName,
   durationSec,
   waveform,
   isOwn,
+  conversationId,
+  memberUids = [],
+  convKind,
+  syncedKeyB64,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState<number>(durationSec ?? 0);
 
-  const safeSrc = isSafeMediaUrl(src) ? src! : null;
+  const safeRawSrc = isSafeMediaUrl(src) ? src! : null;
+  const needsDecryption = Boolean(safeRawSrc && isLikelyEncryptedUrl(safeRawSrc));
+
+  const initialCached =
+    safeRawSrc && conversationId
+      ? getCachedMediaEntry({
+          messageId,
+          mediaUrl: safeRawSrc,
+          mediaName,
+          conversationId,
+          memberUids,
+          convKind,
+          syncedKeyB64,
+          fallbackMime: 'audio/mp4',
+        })
+      : null;
+
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(
+    initialCached?.url ?? (!needsDecryption ? safeRawSrc : null)
+  );
+  const [decrypting, setDecrypting] = useState(false);
+  const [encryptedUnavailable, setEncryptedUnavailable] = useState(false);
+
+  const memberUidsKey = memberUids.join(',');
+
+  useEffect(() => {
+    if (!safeRawSrc) {
+      setResolvedSrc(null);
+      setEncryptedUnavailable(false);
+      return;
+    }
+
+    if (!needsDecryption) {
+      setResolvedSrc(safeRawSrc);
+      setEncryptedUnavailable(false);
+      return;
+    }
+
+    if (!conversationId) {
+      setResolvedSrc(null);
+      return;
+    }
+
+    const cached = getCachedMediaEntry({
+      messageId,
+      mediaUrl: safeRawSrc,
+      mediaName,
+      conversationId,
+      memberUids,
+      convKind,
+      syncedKeyB64,
+      fallbackMime: 'audio/mp4',
+    });
+
+    if (cached) {
+      setResolvedSrc(cached.url);
+      setEncryptedUnavailable(false);
+      return;
+    }
+
+    let cancelled = false;
+    setDecrypting(true);
+    setEncryptedUnavailable(false);
+
+    resolveDecryptedMedia({
+      messageId,
+      mediaUrl: safeRawSrc,
+      mediaName,
+      conversationId,
+      memberUids,
+      convKind,
+      syncedKeyB64,
+      fallbackMime: 'audio/mp4',
+    }).then((res) => {
+      if (cancelled) return;
+      setDecrypting(false);
+      if (res.status === 'ready' && res.url) {
+        setResolvedSrc(res.url);
+      } else if (res.status === 'encrypted_unavailable') {
+        setEncryptedUnavailable(true);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messageId, safeRawSrc, mediaName, conversationId, memberUidsKey, convKind, syncedKeyB64, needsDecryption]);
 
   const bars =
     Array.isArray(waveform) && waveform.length >= 6
@@ -60,11 +164,11 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
       audio.removeEventListener('loadedmetadata', onLoaded);
       audio.removeEventListener('ended', onEnded);
     };
-  }, [safeSrc]);
+  }, [resolvedSrc]);
 
   const togglePlay = async () => {
     const audio = audioRef.current;
-    if (!audio || !safeSrc) return;
+    if (!audio || !resolvedSrc) return;
     if (playing) {
       audio.pause();
       setPlaying(false);
@@ -78,6 +182,17 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
     }
   };
 
+  if (encryptedUnavailable) {
+    return (
+      <div className="flex min-w-[215px] max-w-[280px] items-center gap-2.5 py-1 text-xs text-[#4E6B5A] dark:text-[#95B5A2]">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 dark:bg-black/25">
+          <Lock className="h-3.5 w-3.5" />
+        </div>
+        <span className="leading-snug">Encrypted audio — open on phone to play</span>
+      </div>
+    );
+  }
+
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
   const handleSeek = (index: number) => {
@@ -90,12 +205,12 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
 
   return (
     <div className="flex min-w-[215px] max-w-[280px] items-center gap-3 py-1">
-      {safeSrc && <audio ref={audioRef} src={safeSrc} preload="metadata" />}
+      {resolvedSrc && <audio ref={audioRef} src={resolvedSrc} preload="metadata" />}
 
       <button
         type="button"
         onClick={togglePlay}
-        disabled={!safeSrc}
+        disabled={!resolvedSrc || decrypting}
         aria-label={playing ? 'Pause voice message' : 'Play voice message'}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           isOwn
@@ -103,7 +218,13 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
             : 'bg-[#E6F5EC] text-[#0E7A3E] hover:bg-[#D4EEDF] dark:bg-[#1D3227] dark:text-[#25D366] dark:hover:bg-[#244031]'
         } disabled:opacity-40`}
       >
-        {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
+        {decrypting ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : playing ? (
+          <Pause className="h-4 w-4 fill-current" />
+        ) : (
+          <Play className="ml-0.5 h-4 w-4 fill-current" />
+        )}
       </button>
 
       <div className="flex flex-1 flex-col gap-1.5">

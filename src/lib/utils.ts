@@ -4,6 +4,7 @@ import {
   PROTECTED_STORAGE_PREFIXES,
   R2_PUBLIC_BASE_URL,
 } from './config';
+import { stripRichFormatting } from './richText';
 
 export function detectBrowserAndOS(): { deviceName: string; platform: string } {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -397,10 +398,13 @@ export function isTypingActive(conv: Conversation, myUid: string): boolean {
 }
 
 export function getLastMessagePreview(conv: Conversation): string {
-  if (conv.last_message_text) return conv.last_message_text;
+  if (conv.last_message_text) {
+    const stripped = stripRichFormatting(conv.last_message_text).trim();
+    if (stripped) return stripped;
+  }
   switch (conv.last_message_type) {
     case 'image':
-      return 'Photo';
+      return '📷 Photo';
     case 'video':
       return 'Video';
     case 'voice':
@@ -408,7 +412,8 @@ export function getLastMessagePreview(conv: Conversation): string {
     case 'audio':
       return 'Audio';
     case 'document':
-      return 'Document';
+    case 'file':
+      return '📄 Document';
     case 'location':
       return 'Location';
     case 'contact':

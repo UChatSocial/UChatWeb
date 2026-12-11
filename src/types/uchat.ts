@@ -67,6 +67,7 @@ export type MessageType =
   | 'voice'
   | 'audio'
   | 'document'
+  | 'file'
   | 'location'
   | 'contact';
 
@@ -87,6 +88,7 @@ export interface Conversation {
   typing_uid: string | null;
   typing_at: string | null;
   created_by: string | null;
+  updated_at?: string | null;
 }
 
 export interface ChatPref {
@@ -209,6 +211,8 @@ export interface RealtimeTableEvent {
 export interface HistorySyncBatchPayload {
   conversations?: Conversation[];
   messages?: Message[];
+  e2ee_keys?: Record<string, string>;
+  e2eeKeys?: Record<string, string>;
 }
 
 export interface HistorySyncBatch {

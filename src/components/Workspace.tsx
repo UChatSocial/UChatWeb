@@ -24,6 +24,13 @@ import {
   isOfficialRestrictedAccount,
   toggleReactionMap,
 } from '../lib/utils';
+import { stripRichFormatting } from '../lib/richText';
+import {
+  encryptBytesV2,
+  inferMimeType,
+  isDirectTwoPartyChat,
+  primeDecryptedMediaCache,
+} from '../lib/e2eeMedia';
 import { useWebRTC } from '../hooks/useWebRTC';
 import type { ThemeMode } from '../hooks/useTheme';
 import { Sidebar } from './Sidebar';
@@ -60,6 +67,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [chatPrefsById, setChatPrefsById] = useState<Record<string, ChatPref>>({});
   const [profilesById, setProfilesById] = useState<Record<string, Profile>>({});
   const [messagesByConv, setMessagesByConv] = useState<Record<string, Message[]>>({});
+  const [e2eeKeysByConv, setE2eeKeysByConv] = useState<Record<string, string>>({});
   const [incomingByConv, setIncomingByConv] = useState<
     Record<string, Record<string, IncomingMessageSummary>>
   >({});
@@ -468,9 +476,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       const title = conv
         ? getConversationDisplayName(conv, myUid, profilesRef.current)
         : senderProfile?.display_name || msg.sender_name || 'New UChat message';
+      const strippedText = stripRichFormatting(msg.text).trim();
       const body =
-        msg.text ||
-        (msg.message_type === 'voice'
+        strippedText ||
+        (msg.message_type === 'image'
+          ? '📷 Photo'
+          : msg.message_type === 'document' || msg.message_type === 'file'
+          ? '📄 Document'
+          : msg.message_type === 'voice'
           ? 'Voice message'
           : msg.message_type
           ? `Sent a ${msg.message_type}`
@@ -567,6 +580,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       const convMap = new Map<string, Conversation>();
       const msgMap = new Map<string, Message>();
+      const syncedKeysMap: Record<string, string> = {};
       const batchIds: string[] = [];
       let latestBatchIndex: number | undefined;
       let latestTotalBatches: number | undefined;
@@ -600,6 +614,15 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         }
 
         if (!payloadObj) continue;
+
+        const rawKeys = payloadObj.e2ee_keys ?? payloadObj.e2eeKeys;
+        if (rawKeys && typeof rawKeys === 'object') {
+          for (const [convId, keyB64] of Object.entries(rawKeys)) {
+            if (typeof convId === 'string' && typeof keyB64 === 'string' && keyB64.trim()) {
+              syncedKeysMap[convId] = keyB64.trim();
+            }
+          }
+        }
 
         if (Array.isArray(payloadObj.conversations)) {
           for (const rawConv of payloadObj.conversations) {
@@ -643,12 +666,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       const mergedConvs = Array.from(convMap.values());
       const mergedMsgs = Array.from(msgMap.values());
+      const hasSyncedKeys = Object.keys(syncedKeysMap).length > 0;
 
-      // 1. Save merged conversations & messages into IndexedDB first
+      // 1. Save merged conversations, messages & E2EE keys into IndexedDB first
       await Promise.all([
         mergedConvs.length > 0 ? localDb.putConversations(mergedConvs) : Promise.resolve(),
         mergedMsgs.length > 0 ? localDb.putMessages(mergedMsgs) : Promise.resolve(),
+        hasSyncedKeys ? localDb.putE2eeKeys(syncedKeysMap) : Promise.resolve(),
       ]);
+
+      if (hasSyncedKeys) {
+        setE2eeKeysByConv((prev) => ({ ...prev, ...syncedKeysMap }));
+      }
 
       // 2. Immediately ACK processed batch IDs so temporary chunks are deleted from Supabase
       if (batchIds.length > 0) {
@@ -754,15 +783,23 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     let active = true;
 
     async function hydrate() {
-      const [cachedConvs, cachedPrefs, cachedProfiles, cachedChannels, cachedCalls, cachedAllMsgs] =
-        await Promise.all([
-          localDb.getConversationsForUser(myUid),
-          localDb.getChatPrefs(myUid),
-          localDb.getProfiles(),
-          localDb.getChannels(),
-          localDb.getCallsForUser(myUid),
-          localDb.getAllMessages(),
-        ]);
+      const [
+        cachedConvs,
+        cachedPrefs,
+        cachedProfiles,
+        cachedChannels,
+        cachedCalls,
+        cachedAllMsgs,
+        cachedE2eeKeys,
+      ] = await Promise.all([
+        localDb.getConversationsForUser(myUid),
+        localDb.getChatPrefs(myUid),
+        localDb.getProfiles(),
+        localDb.getChannels(),
+        localDb.getCallsForUser(myUid),
+        localDb.getAllMessages(),
+        localDb.getE2eeKeys(),
+      ]);
 
       if (!active) return;
       if (cachedConvs.length) setConversations(cachedConvs);
@@ -770,6 +807,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       if (Object.keys(cachedProfiles).length) setProfilesById(cachedProfiles);
       if (cachedChannels.length) setChannels(cachedChannels);
       if (cachedCalls.length) setCalls(cachedCalls);
+      if (Object.keys(cachedE2eeKeys).length) setE2eeKeysByConv(cachedE2eeKeys);
 
       if (cachedAllMsgs.length) {
         const seededIncoming: Record<string, Record<string, IncomingMessageSummary>> = {};
@@ -1107,6 +1145,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     async (
       conv: Conversation,
       payload: {
+        id?: string;
         message_type: MessageType;
         text: string | null;
         media_url?: string | null;
@@ -1115,6 +1154,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         waveform?: number[] | null;
         replyTo?: Message | null;
         forwarded?: boolean;
+        throwOnError?: boolean;
       }
     ) => {
       // Prevent sending messages into read-only official chats (Admin / Affiliate / Service Notification)
@@ -1137,8 +1177,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       }
 
       const nowIso = new Date().toISOString();
-      const msgId = generateUuid();
+      const msgId = payload.id ?? generateUuid();
       const senderName = myProfile?.display_name || sessionUser.display_name || sessionUser.username;
+      const normalizedText =
+        payload.message_type === 'text' ? payload.text ?? '' : payload.text ?? '';
 
       const optimistic: Message = {
         id: msgId,
@@ -1147,14 +1189,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         sender_name: senderName,
         member_uids: conv.member_uids,
         message_type: payload.message_type,
-        text: payload.text,
+        text: normalizedText,
         media_url: payload.media_url ?? null,
         media_name: payload.media_name ?? null,
         media_duration_sec: payload.media_duration_sec ?? null,
         waveform: payload.waveform ?? null,
         reply_to_id: payload.replyTo?.id ?? null,
         reply_to_text: payload.replyTo
-          ? payload.replyTo.text || payload.replyTo.media_name || payload.replyTo.message_type
+          ? stripRichFormatting(payload.replyTo.text).trim() ||
+            payload.replyTo.media_name ||
+            payload.replyTo.message_type
           : null,
         reply_to_sender: payload.replyTo?.sender_name ?? null,
         forwarded: Boolean(payload.forwarded),
@@ -1187,13 +1231,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           [conv.id]: (prev[conv.id] ?? []).map((m) => (m.id === msgId ? saved : m)),
         }));
 
+        const strippedCaption = stripRichFormatting(payload.text).trim();
         const previewText =
-          payload.text ||
+          strippedCaption ||
           (payload.message_type === 'image'
-            ? 'Photo'
+            ? '📷 Photo'
+            : payload.message_type === 'document' || payload.message_type === 'file'
+            ? `📄 ${payload.media_name || 'Document'}`
             : payload.message_type === 'video'
             ? 'Video'
-            : payload.message_type === 'voice'
+            : payload.message_type === 'voice' || payload.message_type === 'audio'
             ? 'Voice message'
             : payload.media_name || 'Attachment');
 
@@ -1202,6 +1249,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           last_message_type: payload.message_type,
           last_message_sender_id: myUid,
           last_message_at: saved.created_at,
+          updated_at: saved.created_at,
           typing_uid: null,
           typing_at: null,
         });
@@ -1209,13 +1257,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         uchatRealtime.broadcastTableChanged('messages', { conversation_id: conv.id, message_id: saved.id });
         uchatRealtime.broadcastTableChanged('conversations', { conversation_id: conv.id });
         refreshConversationsAndPrefs();
-      } catch {
+      } catch (err) {
         setMessagesByConv((prev) => ({
           ...prev,
           [conv.id]: (prev[conv.id] ?? []).map((m) =>
             m.id === msgId ? { ...m, _pending: false, _failed: true } : m
           ),
         }));
+        if (payload.throwOnError) {
+          throw err;
+        }
       }
     },
     [myProfile?.display_name, myUid, refreshConversationsAndPrefs, sessionUser.display_name, sessionUser.username]
@@ -1243,29 +1294,82 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     replyTo: Message | null
   ) => {
     if (!selectedConversation) return;
+
     const folderMap = {
       image: 'images',
       video: 'videos',
       voice: 'audio',
-      document: 'files',
+      document: 'documents',
     } as const;
+
+    const shouldEncrypt = isDirectTwoPartyChat(
+      selectedConversation.kind,
+      selectedConversation.member_uids
+    );
+
+    let uploadBlob: Blob = file;
+    let uploadOptions: {
+      onProgress?: (percent: number) => void;
+      ext?: string;
+      contentType?: string;
+    } = {
+      onProgress: meta.onProgress,
+      contentType: file.type || inferMimeType(meta.fileName, undefined, 'application/octet-stream'),
+    };
+
+    if (shouldEncrypt) {
+      const plainBytes = new Uint8Array(await file.arrayBuffer());
+      const encryptedBytes = await encryptBytesV2(
+        plainBytes,
+        selectedConversation.id,
+        selectedConversation.member_uids
+      );
+      if (encryptedBytes) {
+        const encryptedCopy = new Uint8Array(encryptedBytes.byteLength);
+        encryptedCopy.set(encryptedBytes);
+        uploadBlob = new Blob([encryptedCopy], { type: 'application/octet-stream' });
+        uploadOptions = {
+          onProgress: meta.onProgress,
+          ext: 'enc',
+          contentType: 'application/octet-stream',
+        };
+      }
+    }
 
     const { publicUrl } = await api.uploadMedia(
       myUid,
       folderMap[messageType],
-      file,
+      uploadBlob,
       meta.fileName,
-      meta.onProgress ? { onProgress: meta.onProgress } : undefined
+      uploadOptions
     );
 
+    const msgId = generateUuid();
+    const realMime =
+      file.type ||
+      inferMimeType(
+        meta.fileName,
+        undefined,
+        messageType === 'image'
+          ? 'image/jpeg'
+          : messageType === 'voice'
+          ? 'audio/mp4'
+          : messageType === 'video'
+          ? 'video/mp4'
+          : 'application/octet-stream'
+      );
+    primeDecryptedMediaCache(msgId, publicUrl, file, realMime);
+
     await sendMessageRecord(selectedConversation, {
+      id: msgId,
       message_type: messageType,
-      text: meta.caption ?? null,
+      text: meta.caption ?? '',
       media_url: publicUrl,
       media_name: meta.fileName ?? null,
       media_duration_sec: meta.durationSec ?? null,
       waveform: meta.waveform ?? null,
       replyTo,
+      throwOnError: true,
     });
   };
 
@@ -1600,6 +1704,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             myUserId={myUid}
             profilesById={profilesById}
             chatPref={chatPrefsById[selectedConversation.id]}
+            syncedE2eeKey={e2eeKeysByConv[selectedConversation.id] ?? null}
             onBackMobile={() => setSelectedConversationId(null)}
             onSendText={handleSendText}
             onSendMedia={handleSendMedia}

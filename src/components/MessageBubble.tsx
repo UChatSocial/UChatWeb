@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckCheck,
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   Forward,
+  Loader2,
+  Lock,
   MapPin,
   Pencil,
   Reply,
@@ -18,24 +21,34 @@ import {
 import type { Message, Profile } from '../types/uchat';
 import {
   formatMessageTime,
-  getMediaDownloadUrl,
-  isSafeExternalUrl,
   isSafeImageDataUrl,
   isSafeMediaUrl,
   isServiceAccount,
   isVerifiedAccount,
   normalizeReactions,
 } from '../lib/utils';
+import { stripRichFormatting } from '../lib/richText';
+import {
+  downloadOrOpenAttachment,
+  getCleanDownloadFileName,
+  getFileBadgeLabel,
+  isLikelyEncryptedUrl,
+  resolveDecryptedMedia,
+} from '../lib/e2eeMedia';
+import { RichText } from './RichText';
+import { DecryptedImage } from './DecryptedImage';
 import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
-const URL_SPLIT_REGEX = /(https?:\/\/[^\s<]+)/g;
 
 interface MessageBubbleProps {
   message: Message;
   isOwn: boolean;
   isGroup: boolean;
+  convKind: 'direct' | 'group';
+  conversationMemberUids: string[];
+  syncedE2eeKey?: string | null;
   myUserId: string;
   senderProfile?: Profile;
   repliesDisabled?: boolean;
@@ -45,36 +58,17 @@ interface MessageBubbleProps {
   onEdit: (msg: Message) => void;
   onDelete: (msg: Message) => void;
   onForward: (msg: Message) => void;
-  onOpenImage: (url: string, caption?: string | null) => void;
+  onOpenImage: (url: string, caption?: string | null, fileName?: string) => void;
   onJumpToMessage?: (messageId: string) => void;
-}
-
-function renderSafeTextWithLinks(text: string): React.ReactNode {
-  const parts = text.split(URL_SPLIT_REGEX);
-  return parts.map((part, idx) => {
-    if (part.startsWith('http://') || part.startsWith('https://')) {
-      if (isSafeExternalUrl(part)) {
-        return (
-          <a
-            key={idx}
-            href={part}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline decoration-[#118746]/60 underline-offset-2 hover:text-[#0B6633] dark:decoration-[#25D366]/60 dark:hover:text-[#6FF2A0]"
-          >
-            {part}
-          </a>
-        );
-      }
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
 }
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
   isOwn,
   isGroup,
+  convKind,
+  conversationMemberUids,
+  syncedE2eeKey,
   myUserId,
   senderProfile,
   repliesDisabled = false,
@@ -88,6 +82,57 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onJumpToMessage,
 }) => {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [docActionBusy, setDocActionBusy] = useState<'open' | 'download' | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
+  const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(
+    message.message_type === 'video' &&
+      isSafeMediaUrl(message.media_url) &&
+      !isLikelyEncryptedUrl(message.media_url)
+      ? message.media_url
+      : null
+  );
+  const [videoLocked, setVideoLocked] = useState(false);
+
+  const memberUids =
+    conversationMemberUids.length > 0 ? conversationMemberUids : message.member_uids || [];
+  const memberUidsKey = memberUids.join(',');
+
+  // Decrypt `.enc` videos if present
+  useEffect(() => {
+    if (message.message_type !== 'video' || !isSafeMediaUrl(message.media_url)) {
+      return;
+    }
+    if (!isLikelyEncryptedUrl(message.media_url)) {
+      setResolvedVideoUrl(message.media_url);
+      setVideoLocked(false);
+      return;
+    }
+
+    let cancelled = false;
+    resolveDecryptedMedia({
+      messageId: message.id,
+      mediaUrl: message.media_url,
+      mediaName: message.media_name,
+      conversationId: message.conversation_id,
+      memberUids,
+      convKind,
+      syncedKeyB64: syncedE2eeKey,
+      fallbackMime: 'video/mp4',
+    }).then((res) => {
+      if (cancelled) return;
+      if (res.status === 'ready' && res.url) {
+        setResolvedVideoUrl(res.url);
+        setVideoLocked(false);
+      } else if (res.status === 'encrypted_unavailable') {
+        setVideoLocked(true);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [message.id, message.message_type, message.media_url, message.media_name, message.conversation_id, memberUidsKey, convKind, syncedE2eeKey]);
 
   const isStarred = Array.isArray(message.starred_by) && message.starred_by.includes(myUserId);
   const reactions = normalizeReactions(message.reactions);
@@ -97,6 +142,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const hasInlineDataImage = isSafeImageDataUrl(message.media_url);
   const showImagePreview =
     hasInlineDataImage || (message.message_type === 'image' && isSafeMediaUrl(message.media_url));
+  const isDocumentMessage =
+    !hasInlineDataImage &&
+    (message.message_type === 'document' || message.message_type === 'file');
+
   const isSenderService = isServiceAccount(senderProfile, message.sender_id, message.sender_name);
   const isSenderVerified = isVerifiedAccount(senderProfile, message.sender_id, message.sender_name);
   const resolvedSenderName =
@@ -107,9 +156,44 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   const handleCopy = () => {
     if (message.text) {
-      navigator.clipboard?.writeText(message.text).catch(() => {});
+      navigator.clipboard?.writeText(stripRichFormatting(message.text)).catch(() => {});
     }
   };
+
+  const handleDocumentAction = async (mode: 'open' | 'download') => {
+    if (!message.media_url || docActionBusy) return;
+    setDocError(null);
+    setDocActionBusy(mode);
+    try {
+      const res = await downloadOrOpenAttachment(
+        {
+          messageId: message.id,
+          mediaUrl: message.media_url,
+          mediaName: message.media_name,
+          conversationId: message.conversation_id,
+          memberUids,
+          convKind,
+          syncedKeyB64: syncedE2eeKey,
+          fallbackMime: 'application/octet-stream',
+        },
+        mode,
+        'document.pdf'
+      );
+      if (!res.ok) {
+        setDocError(
+          res.reason === 'encrypted_unavailable'
+            ? 'Encrypted document — open on phone or re-link device to view'
+            : 'Unable to open or download this document'
+        );
+      }
+    } finally {
+      setDocActionBusy(null);
+    }
+  };
+
+  const replyPreviewText = stripRichFormatting(message.reply_to_text).trim();
+  const docDisplayName = getCleanDownloadFileName(message.media_name, 'Document');
+  const docBadgeLabel = getFileBadgeLabel(message.media_name);
 
   return (
     <div
@@ -259,7 +343,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 {message.reply_to_sender || 'Replied message'}
               </div>
               <div className="mt-0.5 truncate text-[#385745] dark:text-[#9CB8A7]">
-                {message.reply_to_text || 'Media attachment'}
+                {replyPreviewText || 'Media attachment'}
               </div>
             </button>
           )}
@@ -270,70 +354,129 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           ) : (
             <div className="space-y-1.5">
               {showImagePreview && message.media_url && (
-                <button
-                  type="button"
-                  onClick={() => onOpenImage(message.media_url!, message.text)}
-                  className="block overflow-hidden rounded-xl"
-                >
-                  <img
-                    src={message.media_url}
-                    alt={message.media_name || 'Image attachment'}
-                    referrerPolicy="no-referrer"
-                    className="max-h-80 w-full rounded-xl object-cover transition-transform duration-200 hover:scale-[1.01]"
-                  />
-                </button>
+                <DecryptedImage
+                  messageId={message.id}
+                  mediaUrl={message.media_url}
+                  mediaName={message.media_name}
+                  caption={message.text}
+                  conversationId={message.conversation_id}
+                  memberUids={memberUids}
+                  convKind={convKind}
+                  syncedKeyB64={syncedE2eeKey}
+                  onOpenImage={onOpenImage}
+                />
               )}
 
               {!hasInlineDataImage && message.message_type === 'video' && isSafeMediaUrl(message.media_url) && (
-                <video
-                  src={message.media_url!}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="max-h-80 w-full rounded-xl bg-black"
-                />
+                videoLocked ? (
+                  <div className="flex max-w-[280px] items-center gap-2.5 rounded-xl border border-[#CBE0D3] bg-[#EEF6F1] px-3.5 py-3 text-xs text-[#3C5B49] dark:border-[#21372B] dark:bg-black/25 dark:text-[#98B7A5]">
+                    <Lock className="h-4 w-4 shrink-0 text-[#118746] dark:text-[#25D366]" />
+                    <span>Encrypted video — open on phone or re-link device to view</span>
+                  </div>
+                ) : resolvedVideoUrl ? (
+                  <video
+                    src={resolvedVideoUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="max-h-80 w-full rounded-xl bg-black"
+                  />
+                ) : (
+                  <div className="flex h-36 w-56 items-center justify-center gap-2 rounded-xl bg-black/5 text-xs text-[#4E6B5A] dark:bg-black/25 dark:text-[#8DAA99]">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#118746] dark:text-[#25D366]" />
+                    <span>Decrypting video…</span>
+                  </div>
+                )
               )}
 
               {!hasInlineDataImage && (message.message_type === 'voice' || message.message_type === 'audio') && (
                 <VoiceMessagePlayer
+                  messageId={message.id}
                   src={message.media_url}
+                  mediaName={message.media_name}
                   durationSec={message.media_duration_sec}
                   waveform={message.waveform}
                   isOwn={isOwn}
+                  conversationId={message.conversation_id}
+                  memberUids={memberUids}
+                  convKind={convKind}
+                  syncedKeyB64={syncedE2eeKey}
                 />
               )}
 
-              {!hasInlineDataImage && message.message_type === 'document' && (
-                <div
-                  className={`flex items-center gap-3 rounded-xl p-2.5 ${
-                    isOwn ? 'bg-[#C4EED4]/70 dark:bg-black/20' : 'bg-[#F2F6F4] dark:bg-black/20'
-                  }`}
-                >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#E6F6EC] text-[#0E7A3E] dark:bg-[#1C3628] dark:text-[#25D366]">
-                    <FileText className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-[#0D2016] dark:text-white">
-                      {message.media_name || 'Document'}
+              {isDocumentMessage && (
+                <div className="space-y-1.5">
+                  <div
+                    className={`flex min-w-[240px] max-w-[340px] items-center gap-3 rounded-xl p-2.5 ${
+                      isOwn ? 'bg-[#C4EED4]/75 dark:bg-black/25' : 'bg-[#F2F6F4] dark:bg-black/25'
+                    }`}
+                  >
+                    <div className="relative flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg bg-[#E6F6EC] text-[#0E7A3E] dark:bg-[#1C3628] dark:text-[#25D366]">
+                      <FileText className="h-4.5 w-4.5" />
+                      <span className="mt-0.5 font-mono text-[8.5px] font-bold tracking-tight">
+                        {docBadgeLabel}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-[#547060] dark:text-[#8DAA99]">Attachment</div>
-                  </div>
-                  {(() => {
-                    const downloadHref = getMediaDownloadUrl(message.media_url, message.media_name);
-                    if (!downloadHref) return null;
-                    return (
-                      <a
-                        href={downloadHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        download={message.media_name || 'document'}
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#1E3B2B] hover:bg-[#25D366] hover:text-[#071A0F] dark:bg-[#1A3325] dark:text-[#C8DFD1] dark:hover:bg-[#25D366] dark:hover:text-[#071A0F]"
-                        title="Download document"
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="truncate text-sm font-medium text-[#0D2016] dark:text-white"
+                        title={docDisplayName}
                       >
-                        <Download className="h-4 w-4" />
-                      </a>
-                    );
-                  })()}
+                        {docDisplayName}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#547060] dark:text-[#8DAA99]">
+                        <span className="font-mono font-semibold text-[#118746] dark:text-[#4EE284]">
+                          {docBadgeLabel}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {isLikelyEncryptedUrl(message.media_url)
+                            ? 'Encrypted document'
+                            : 'Document'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isSafeMediaUrl(message.media_url) && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDocumentAction('open')}
+                          disabled={docActionBusy !== null}
+                          title={`Open ${docDisplayName}`}
+                          className="flex h-8 items-center gap-1 rounded-lg bg-white px-2 text-xs font-medium text-[#1E3B2B] transition-colors hover:bg-[#E4F4EA] hover:text-[#0B6633] disabled:opacity-60 dark:bg-[#1A3325] dark:text-[#C8DFD1] dark:hover:bg-[#224231] dark:hover:text-white"
+                        >
+                          {docActionBusy === 'open' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          )}
+                          <span>Open</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDocumentAction('download')}
+                          disabled={docActionBusy !== null}
+                          title={`Download ${docDisplayName}`}
+                          aria-label={`Download ${docDisplayName}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#1E3B2B] transition-colors hover:bg-[#25D366] hover:text-[#071A0F] disabled:opacity-60 dark:bg-[#1A3325] dark:text-[#C8DFD1] dark:hover:bg-[#25D366] dark:hover:text-[#071A0F]"
+                        >
+                          {docActionBusy === 'download' ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Download className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {docError && (
+                    <div className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                      <Lock className="h-3.5 w-3.5 shrink-0" />
+                      <span>{docError}</span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -344,7 +487,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   }`}
                 >
                   <MapPin className="h-5 w-5 shrink-0 text-[#118746] dark:text-[#25D366]" />
-                  <div className="text-sm text-[#0D2016] dark:text-[#D8EAE0]">{message.text || 'Shared location'}</div>
+                  <div className="text-sm text-[#0D2016] dark:text-[#D8EAE0]">
+                    {stripRichFormatting(message.text) || 'Shared location'}
+                  </div>
                 </div>
               )}
 
@@ -355,16 +500,18 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   }`}
                 >
                   <UserRound className="h-5 w-5 shrink-0 text-[#118746] dark:text-[#25D366]" />
-                  <div className="text-sm text-[#0D2016] dark:text-[#D8EAE0]">{message.text || 'Shared contact'}</div>
+                  <div className="text-sm text-[#0D2016] dark:text-[#D8EAE0]">
+                    {stripRichFormatting(message.text) || 'Shared contact'}
+                  </div>
                 </div>
               )}
 
               {message.text &&
                 message.message_type !== 'location' &&
                 message.message_type !== 'contact' && (
-                  <p className="whitespace-pre-wrap break-words">
-                    {renderSafeTextWithLinks(message.text)}
-                  </p>
+                  <div className="break-words">
+                    <RichText text={message.text} />
+                  </div>
                 )}
             </div>
           )}

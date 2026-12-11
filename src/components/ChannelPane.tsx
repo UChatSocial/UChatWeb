@@ -11,6 +11,7 @@ import {
 import type { Channel, ChannelPost } from '../types/uchat';
 import { formatDateDivider, formatMessageTime, isSafeMediaUrl } from '../lib/utils';
 import { Avatar } from './Avatar';
+import { RichText } from './RichText';
 
 interface ChannelPaneProps {
   channel: Channel;
@@ -138,9 +139,9 @@ export const ChannelPane: React.FC<ChannelPaneProps> = ({
                       />
                     )}
                     {post.text && (
-                      <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#0D2016] dark:text-[#E7F2EB]">
-                        {post.text}
-                      </p>
+                      <div className="break-words text-sm leading-relaxed text-[#0D2016] dark:text-[#E7F2EB]">
+                        <RichText text={post.text} />
+                      </div>
                     )}
                     <div className="mt-2.5 flex items-center justify-end gap-2 font-mono text-[11px] text-[#5B7566] tabular-nums dark:text-[#83A18F]">
                       {typeof post.views_count === 'number' && (

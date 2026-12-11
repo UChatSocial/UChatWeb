@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   ArrowDown,
   ArrowLeft,
   Bell,
   BellOff,
+  Download,
   FileText,
   Image as ImageIcon,
   Info,
@@ -44,8 +46,15 @@ import {
   isTypingActive,
   isVerifiedAccount,
 } from '../lib/utils';
+import { stripRichFormatting } from '../lib/richText';
+import {
+  getFileBadgeLabel,
+  triggerObjectUrlDownload,
+} from '../lib/e2eeMedia';
 import { Avatar } from './Avatar';
+import { DecryptedImage } from './DecryptedImage';
 import { MessageBubble } from './MessageBubble';
+import { RichText } from './RichText';
 import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceRecorderBar } from './VoiceRecorderBar';
 
@@ -55,6 +64,19 @@ const COMPOSER_EMOJIS = [
   '👏', '🤝', '😅', '😢', '😮', '🤩', '🫶', '✅',
 ];
 
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface PendingAttachment {
+  file: File;
+  type: 'image' | 'video' | 'document';
+  previewUrl?: string;
+}
+
 interface ChatPaneProps {
   conversation: Conversation;
   messages: Message[];
@@ -62,6 +84,7 @@ interface ChatPaneProps {
   myUserId: string;
   profilesById: Record<string, Profile>;
   chatPref?: ChatPref;
+  syncedE2eeKey?: string | null;
   onBackMobile: () => void;
   onSendText: (text: string, replyTo: Message | null) => Promise<void>;
   onSendMedia: (
@@ -93,6 +116,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   myUserId,
   profilesById,
   chatPref,
+  syncedE2eeKey,
   onBackMobile,
   onSendText,
   onSendMedia,
@@ -109,14 +133,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showEmojiMenu, setShowEmojiMenu] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
-  const [lightbox, setLightbox] = useState<{ url: string; caption?: string | null } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    url: string;
+    caption?: string | null;
+    fileName?: string;
+  } | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -172,6 +202,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return formatLastSeen(peerProfile?.online, peerProfile?.last_seen);
   }, [conversation, isPeerAdmin, isPeerAffiliate, isPeerService, peerProfile, peerUsername, profilesById, typing]);
 
+  // Cleanup preview object URL on change/unmount
+  useEffect(() => {
+    return () => {
+      if (pendingAttachment?.previewUrl) {
+        URL.revokeObjectURL(pendingAttachment.previewUrl);
+      }
+    };
+  }, [pendingAttachment]);
+
   // Reset composer state on conversation switch
   useEffect(() => {
     if (prevConvIdRef.current !== conversation.id) {
@@ -180,6 +219,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setReplyTo(null);
       setEditingMsg(null);
       setRecordingVoice(false);
+      setPendingAttachment(null);
+      setUploadError(null);
       setShowSearchBar(false);
       setSearchQuery('');
       setShowAttachMenu(false);
@@ -213,7 +254,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!q) return messages;
     return messages.filter(
       (m) =>
-        (m.text && m.text.toLowerCase().includes(q)) ||
+        (m.text && stripRichFormatting(m.text).toLowerCase().includes(q)) ||
         (m.media_name && m.media_name.toLowerCase().includes(q))
     );
   }, [messages, searchQuery]);
@@ -239,8 +280,45 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   );
 
   const handleSubmit = async () => {
-    if (isOfficialChat) return;
+    if (isOfficialChat || uploadingMedia) return;
     const trimmed = draft.trim();
+
+    if (pendingAttachment) {
+      const attachment = pendingAttachment;
+      const replyTarget = replyTo;
+      setUploadError(null);
+      setUploadingMedia(true);
+      setUploadProgress(0);
+      setShowEmojiMenu(false);
+      setShowAttachMenu(false);
+      try {
+        await onSendMedia(
+          attachment.file,
+          attachment.type,
+          {
+            fileName: attachment.file.name,
+            caption: trimmed || undefined,
+            onProgress: (pct) => setUploadProgress(pct),
+          },
+          replyTarget
+        );
+        setPendingAttachment(null);
+        setDraft('');
+        setReplyTo(null);
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to upload attachment. Please try again.';
+        setUploadError(message);
+      } finally {
+        setUploadingMedia(false);
+        setUploadProgress(null);
+      }
+      return;
+    }
+
     if (!trimmed) return;
 
     if (editingMsg) {
@@ -262,40 +340,28 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSubmit();
+      void handleSubmit();
     }
   };
 
-  const handleFileChange = async (
+  const handleFileChange = (
     e: React.ChangeEvent<HTMLInputElement>,
     type: 'image' | 'video' | 'document'
   ) => {
-    if (isOfficialChat) return;
+    if (isOfficialChat || uploadingMedia) return;
     const file = e.target.files?.[0];
     e.target.value = '';
     setShowAttachMenu(false);
     if (!file) return;
 
-    setUploadingMedia(true);
-    setUploadProgress(0);
-    try {
-      await onSendMedia(
-        file,
-        type,
-        {
-          fileName: file.name,
-          caption: draft.trim() || undefined,
-          onProgress: (pct) => setUploadProgress(pct),
-        },
-        replyTo
-      );
-      setDraft('');
-      setReplyTo(null);
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    } finally {
-      setUploadingMedia(false);
-      setUploadProgress(null);
-    }
+    setUploadError(null);
+    setEditingMsg(null);
+
+    const previewUrl = type === 'image' ? URL.createObjectURL(file) : undefined;
+    setPendingAttachment({ file, type, previewUrl });
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 20);
   };
 
   const handleJumpToMessage = (messageId: string) => {
@@ -493,6 +559,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       message={msg}
                       isOwn={msg.sender_id === myUserId}
                       isGroup={conversation.kind === 'group'}
+                      convKind={conversation.kind}
+                      conversationMemberUids={conversation.member_uids || []}
+                      syncedE2eeKey={syncedE2eeKey}
                       myUserId={myUserId}
                       senderProfile={profilesById[msg.sender_id]}
                       repliesDisabled={isOfficialChat}
@@ -507,7 +576,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       onEdit={startEditing}
                       onDelete={onDeleteMessage}
                       onForward={onForwardMessage}
-                      onOpenImage={(url, caption) => setLightbox({ url, caption })}
+                      onOpenImage={(url, caption, fileName) =>
+                        setLightbox({ url, caption, fileName })
+                      }
                       onJumpToMessage={handleJumpToMessage}
                     />
                   </React.Fragment>
@@ -556,6 +627,88 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
           ) : (
             <>
+              {/* Upload Error Banner */}
+              {uploadError && (
+                <div
+                  role="alert"
+                  className="mb-2.5 flex items-center justify-between gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{uploadError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUploadError(null)}
+                    aria-label="Dismiss error"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-red-100 dark:hover:bg-red-900/50"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Pending Attachment Preview Chip */}
+              {pendingAttachment && (
+                <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-[#CBE4D5] bg-[#F2FAF5] px-3 py-2 dark:border-[#22392B] dark:bg-[#101E16]">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    {pendingAttachment.type === 'image' && pendingAttachment.previewUrl ? (
+                      <img
+                        src={pendingAttachment.previewUrl}
+                        alt={pendingAttachment.file.name}
+                        className="h-11 w-11 shrink-0 rounded-lg object-cover ring-1 ring-black/10 dark:ring-white/10"
+                      />
+                    ) : (
+                      <div className="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg bg-[#DFF4E7] text-[#0E7A3E] dark:bg-[#193224] dark:text-[#25D366]">
+                        {pendingAttachment.type === 'video' ? (
+                          <Video className="h-5 w-5" />
+                        ) : (
+                          <>
+                            <FileText className="h-4 w-4" />
+                            <span className="mt-0.5 font-mono text-[8.5px] font-bold">
+                              {getFileBadgeLabel(pendingAttachment.file.name)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold text-[#0D2016] dark:text-white">
+                        {pendingAttachment.file.name}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#4E6B5A] dark:text-[#8DAA99]">
+                        <span>{formatFileSize(pendingAttachment.file.size)}</span>
+                        {uploadingMedia && (
+                          <span className="font-mono font-semibold text-[#118746] tabular-nums dark:text-[#25D366]">
+                            · Uploading {uploadProgress ?? 0}%
+                          </span>
+                        )}
+                      </div>
+                      {uploadingMedia && (
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#DCECE2] dark:bg-[#1A2F23]">
+                          <div
+                            className="h-full rounded-full bg-[#25D366] transition-all duration-150"
+                            style={{ width: `${Math.max(6, uploadProgress ?? 0)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => {
+                      setPendingAttachment(null);
+                      setUploadError(null);
+                    }}
+                    title="Remove attachment"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E4EFE8] hover:text-[#0D2016] disabled:opacity-40 dark:text-[#84A190] dark:hover:bg-[#1B2E24] dark:hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
               {/* Reply or Edit Preview Strip */}
               {(replyTo || editingMsg) && (
                 <div className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border border-[#D4E2DA] bg-[#F4F9F6] px-3.5 py-2 dark:border-[#22392B] dark:bg-[#111E17]">
@@ -566,7 +719,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         : `Replying to ${replyTo?.sender_id === myUserId ? 'yourself' : replyTo?.sender_name || displayName}`}
                     </div>
                     <div className="mt-0.5 truncate text-xs text-[#4E6B5A] dark:text-[#9BB7A6]">
-                      {editingMsg ? editingMsg.text : replyTo?.text || replyTo?.media_name || replyTo?.message_type}
+                      {editingMsg
+                        ? stripRichFormatting(editingMsg.text)
+                        : stripRichFormatting(replyTo?.text) ||
+                          replyTo?.media_name ||
+                          replyTo?.message_type}
                     </div>
                   </div>
                   <button
@@ -611,7 +768,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
                   >
                     <ImageIcon className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
-                    <span>Photo</span>
+                    <span>Photo / Image</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => docInputRef.current?.click()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
+                  >
+                    <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                    <span>Document / PDF</span>
                   </button>
                   <button
                     type="button"
@@ -620,14 +785,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   >
                     <Video className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                     <span>Video</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => docInputRef.current?.click()}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-                  >
-                    <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                    <span>Document</span>
                   </button>
                 </div>
               )}
@@ -650,42 +807,84 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <input
                 ref={docInputRef}
                 type="file"
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,application/pdf,*/*"
                 className="hidden"
                 onChange={(e) => handleFileChange(e, 'document')}
               />
 
-              <div className="flex items-end gap-2">
+              <div className="flex items-end gap-1.5">
                 {recordingVoice ? (
                   <VoiceRecorderBar
                     onCancel={() => setRecordingVoice(false)}
                     onSendVoice={async (blob, durationSec, waveform) => {
-                      await onSendMedia(
-                        blob,
-                        'voice',
-                        {
-                          fileName: blob.type.includes('mp4') ? 'voice.m4a' : 'voice.webm',
-                          durationSec,
-                          waveform,
-                        },
-                        replyTo
-                      );
-                      setReplyTo(null);
-                      setRecordingVoice(false);
-                      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                      setUploadError(null);
+                      try {
+                        await onSendMedia(
+                          blob,
+                          'voice',
+                          {
+                            fileName: blob.type.includes('mp4') ? 'voice.m4a' : 'voice.webm',
+                            durationSec,
+                            waveform,
+                          },
+                          replyTo
+                        );
+                        setReplyTo(null);
+                        setRecordingVoice(false);
+                        bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                      } catch (err) {
+                        setRecordingVoice(false);
+                        setUploadError(
+                          err instanceof Error && err.message
+                            ? err.message
+                            : 'Failed to send voice note.'
+                        );
+                      }
                     }}
                   />
                 ) : (
                   <>
                     <button
                       type="button"
+                      disabled={uploadingMedia}
                       onClick={() => {
                         setShowEmojiMenu((v) => !v);
                         setShowAttachMenu(false);
                       }}
                       title="Emoji"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-50 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
                     >
                       <Smile className="h-5 w-5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => {
+                        setShowAttachMenu(false);
+                        setShowEmojiMenu(false);
+                        imageInputRef.current?.click();
+                      }}
+                      title="Send image"
+                      aria-label="Send image"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#118746] disabled:opacity-50 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-[#25D366]"
+                    >
+                      <ImageIcon className="h-5 w-5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => {
+                        setShowAttachMenu(false);
+                        setShowEmojiMenu(false);
+                        docInputRef.current?.click();
+                      }}
+                      title="Send document / PDF"
+                      aria-label="Send document"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#118746] disabled:opacity-50 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-[#25D366]"
+                    >
+                      <FileText className="h-5 w-5" />
                     </button>
 
                     <button
@@ -695,49 +894,56 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         setShowEmojiMenu(false);
                       }}
                       disabled={uploadingMedia}
-                      title={
-                        uploadingMedia && uploadProgress !== null
-                          ? `Uploading (${uploadProgress}%)`
-                          : 'Attach photo, video, or document'
-                      }
-                      className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-70 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
+                      title="More attachments"
+                      aria-label="More attachments"
+                      className="relative flex h-10 w-9 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-50 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
                     >
-                      {uploadingMedia ? (
-                        uploadProgress !== null && uploadProgress > 0 && uploadProgress < 100 ? (
-                          <span className="font-mono text-[10px] font-semibold text-[#118746] tabular-nums dark:text-[#25D366]">
-                            {uploadProgress}%
-                          </span>
-                        ) : (
-                          <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
-                        )
-                      ) : (
-                        <Paperclip className="h-5 w-5" />
-                      )}
+                      <Paperclip className="h-4.5 w-4.5" />
                     </button>
 
                     <div className="flex flex-1 items-center rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1E3226] dark:bg-[#121F18] dark:focus-within:border-[#25D366]/60 dark:focus-within:bg-[#121F18]">
                       <textarea
                         ref={inputRef}
                         rows={1}
+                        disabled={uploadingMedia}
                         value={draft}
                         onChange={(e) => {
                           setDraft(e.target.value);
                           onTypingActivity();
                         }}
                         onKeyDown={handleKeyDown}
-                        placeholder={editingMsg ? 'Update message…' : 'Type a message'}
-                        className="max-h-32 w-full resize-none bg-transparent text-sm leading-6 text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#648170]"
+                        placeholder={
+                          pendingAttachment
+                            ? 'Add a caption (optional)…'
+                            : editingMsg
+                            ? 'Update message…'
+                            : 'Type a message'
+                        }
+                        className="max-h-32 w-full resize-none bg-transparent text-sm leading-6 text-[#0D2016] placeholder-[#6B8576] focus:outline-none disabled:opacity-60 dark:text-white dark:placeholder-[#648170]"
                       />
                     </div>
 
-                    {draft.trim().length > 0 ? (
+                    {draft.trim().length > 0 || pendingAttachment ? (
                       <button
                         type="button"
-                        onClick={handleSubmit}
-                        title={editingMsg ? 'Save edit' : 'Send message'}
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#25D366] text-[#061A0E] transition-colors hover:bg-[#20BD5A]"
+                        disabled={uploadingMedia}
+                        onClick={() => void handleSubmit()}
+                        title={
+                          uploadingMedia
+                            ? `Uploading (${uploadProgress ?? 0}%)`
+                            : pendingAttachment
+                            ? 'Send attachment'
+                            : editingMsg
+                            ? 'Save edit'
+                            : 'Send message'
+                        }
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#25D366] text-[#061A0E] transition-colors hover:bg-[#20BD5A] disabled:opacity-65"
                       >
-                        <Send className="h-4.5 w-4.5" />
+                        {uploadingMedia ? (
+                          <Loader2 className="h-4.5 w-4.5 animate-spin" />
+                        ) : (
+                          <Send className="h-4.5 w-4.5" />
+                        )}
                       </button>
                     ) : (
                       <button
@@ -914,27 +1120,31 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     const isImageItem =
                       m.message_type === 'image' || isSafeImageDataUrl(m.media_url);
                     return (
-                      <button
+                      <div
                         key={m.id}
-                        type="button"
-                        onClick={() =>
-                          isImageItem && setLightbox({ url: m.media_url!, caption: m.text })
-                        }
                         className="aspect-square overflow-hidden rounded-lg bg-[#EAF2ED] dark:bg-[#14231B]"
                       >
-                        {isImageItem ? (
-                          <img
-                            src={m.media_url!}
-                            alt={m.media_name || 'Shared photo'}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
+                        {isImageItem && m.media_url ? (
+                          <DecryptedImage
+                            messageId={m.id}
+                            mediaUrl={m.media_url}
+                            mediaName={m.media_name}
+                            caption={m.text}
+                            conversationId={m.conversation_id}
+                            memberUids={conversation.member_uids || m.member_uids || []}
+                            convKind={conversation.kind}
+                            syncedKeyB64={syncedE2eeKey}
+                            compact
+                            onOpenImage={(url, caption, fileName) =>
+                              setLightbox({ url, caption, fileName })
+                            }
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-[#118746] dark:text-[#25D366]">
                             <Video className="h-5 w-5" />
                           </div>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -956,7 +1166,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       onClick={() => handleJumpToMessage(m.id)}
                       className="block w-full rounded-lg bg-[#F2F7F4] px-3 py-2 text-left text-xs text-[#1D3527] hover:bg-[#E6F1EB] dark:bg-[#121F18] dark:text-[#CBE0D3] dark:hover:bg-[#192B21]"
                     >
-                      <div className="truncate">{m.text || m.media_name || m.message_type}</div>
+                      <div className="truncate">
+                        {stripRichFormatting(m.text) || m.media_name || m.message_type}
+                      </div>
                     </button>
                   ))}
                 </div>
@@ -972,23 +1184,45 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/90 p-6 backdrop-blur-xs"
           onClick={() => setLightbox(null)}
         >
-          <button
-            type="button"
-            onClick={() => setLightbox(null)}
-            className="absolute top-5 right-5 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-            aria-label="Close image preview"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="absolute top-5 right-5 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerObjectUrlDownload(
+                  lightbox.url,
+                  lightbox.fileName || 'uchat-image.jpg'
+                );
+              }}
+              className="flex h-10 items-center gap-2 rounded-full bg-white/10 px-4 text-xs font-medium text-white transition-colors hover:bg-white/20"
+              aria-label="Download image"
+            >
+              <Download className="h-4 w-4" />
+              <span>Download</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLightbox(null)}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+              aria-label="Close image preview"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
           <img
             src={lightbox.url}
-            alt={lightbox.caption || 'Full size preview'}
+            alt={lightbox.fileName || 'Full size preview'}
             referrerPolicy="no-referrer"
             onClick={(e) => e.stopPropagation()}
             className="max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
           />
           {lightbox.caption && (
-            <p className="mt-3 max-w-xl text-center text-sm text-[#D6E6DC]">{lightbox.caption}</p>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="mt-3 max-w-xl text-center text-sm text-[#D6E6DC]"
+            >
+              <RichText text={lightbox.caption} />
+            </div>
           )}
         </div>
       )}

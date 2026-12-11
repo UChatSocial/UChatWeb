@@ -42,10 +42,17 @@ interface UChatDB extends DBSchema {
     key: string;
     value: CallRecord;
   };
+  e2ee_keys: {
+    key: string;
+    value: {
+      conversation_id: string;
+      key_b64: string;
+    };
+  };
 }
 
 const DB_NAME = 'uchat-web-local-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<UChatDB>> | null = null;
 
@@ -79,6 +86,9 @@ function getDb(): Promise<IDBPDatabase<UChatDB>> {
         }
         if (!db.objectStoreNames.contains('calls')) {
           db.createObjectStore('calls', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('e2ee_keys')) {
+          db.createObjectStore('e2ee_keys', { keyPath: 'conversation_id' });
         }
       },
     });
@@ -276,6 +286,43 @@ export const localDb = {
       const db = await getDb();
       const tx = db.transaction('calls', 'readwrite');
       for (const call of calls) tx.store.put(call);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async getE2eeKeys(): Promise<Record<string, string>> {
+    try {
+      const db = await getDb();
+      const all = await db.getAll('e2ee_keys');
+      const map: Record<string, string> = {};
+      for (const entry of all) {
+        if (entry?.conversation_id && entry?.key_b64) {
+          map[entry.conversation_id] = entry.key_b64;
+        }
+      }
+      return map;
+    } catch {
+      return {};
+    }
+  },
+
+  async putE2eeKeys(keys: Record<string, string>): Promise<void> {
+    const entries = Object.entries(keys).filter(
+      ([convId, keyB64]) =>
+        typeof convId === 'string' &&
+        convId.trim().length > 0 &&
+        typeof keyB64 === 'string' &&
+        keyB64.trim().length > 0
+    );
+    if (!entries.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('e2ee_keys', 'readwrite');
+      for (const [conversation_id, key_b64] of entries) {
+        tx.store.put({ conversation_id, key_b64: key_b64.trim() });
+      }
       await tx.done;
     } catch {
       // Ignore

@@ -773,7 +773,11 @@ export async function uploadMedia(
   folder: MediaUploadFolder,
   file: Blob,
   fileName?: string,
-  options?: { onProgress?: (percent: number) => void }
+  options?: {
+    onProgress?: (percent: number) => void;
+    ext?: string;
+    contentType?: string;
+  }
 ): Promise<MediaUploadResult> {
   if (file.size > MAX_UPLOAD_BYTES) {
     throw new ApiError('File exceeds the 50 MB upload limit.', 413);
@@ -790,15 +794,19 @@ export async function uploadMedia(
     channels: 'jpg',
     channel_posts: 'jpg',
   };
-  const ext = fileName
+
+  const ext = options?.ext
+    ? options.ext.toLowerCase().replace(/[^a-z0-9]/g, '') || defaultExtMap[folder]
+    : fileName
     ? sanitizeFileExtension(fileName, defaultExtMap[folder])
     : defaultExtMap[folder];
 
-  const objectPath = `${userId}/${folder}/${generateUuid()}.${ext}`;
+  const safeOwnerUid = userId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'user';
+  const objectPath = `${safeOwnerUid}/${folder}/${generateUuid()}.${ext}`;
   return putObjectToR2Gateway({
     objectPath,
     file,
-    contentType: file.type || 'application/octet-stream',
+    contentType: options?.contentType || file.type || 'application/octet-stream',
     onProgress: options?.onProgress,
   });
 }
