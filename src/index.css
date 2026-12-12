@@ -30,6 +30,10 @@
     color: #0d2016;
     overflow: hidden;
     overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .dark,
@@ -37,6 +41,21 @@
   .dark #root {
     background-color: #08100c;
     color: #e9f2ec;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  img:not(.allow-profile-media) {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
   }
 
   button:not(:disabled),
@@ -47,6 +66,13 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.allow-profile-media {
+  user-select: auto;
+  -webkit-user-select: auto;
+  -webkit-touch-callout: default;
+  -webkit-user-drag: auto;
 }
 
 .qr-no-save {

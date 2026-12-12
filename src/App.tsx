@@ -41,6 +41,33 @@ export default function App() {
     };
   }, []);
 
+  // Prevent native long-press context menu / selection callouts everywhere except inputs & profile pictures
+  useEffect(() => {
+    const isAllowedTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.closest('input, textarea, [contenteditable="true"]')) return true;
+      if (target.closest('[data-profile-picture="true"]')) return true;
+      return false;
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (isAllowedTarget(e.target)) return;
+      e.preventDefault();
+    };
+
+    const handleDragStart = (e: DragEvent) => {
+      if (isAllowedTarget(e.target)) return;
+      e.preventDefault();
+    };
+
+    document.addEventListener('contextmenu', handleContextMenu);
+    document.addEventListener('dragstart', handleDragStart);
+    return () => {
+      document.removeEventListener('contextmenu', handleContextMenu);
+      document.removeEventListener('dragstart', handleDragStart);
+    };
+  }, []);
+
   // Restore encrypted persistent session across browser refreshes and restarts
   useEffect(() => {
     let active = true;

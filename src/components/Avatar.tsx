@@ -51,9 +51,10 @@ export const Avatar: React.FC<AvatarProps> = ({
         <img
           src={validSrc}
           alt={name}
+          data-profile-picture="true"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className={`${SIZE_MAP[size]} rounded-full object-cover ring-1 ring-black/8 dark:ring-white/10`}
+          className={`allow-profile-media ${SIZE_MAP[size]} rounded-full object-cover ring-1 ring-black/8 dark:ring-white/10`}
         />
       ) : (
         <div

@@ -419,7 +419,16 @@ export async function updateMessage(
   patch: Partial<
     Pick<
       Message,
-      'text' | 'edited' | 'deleted' | 'delivered_to' | 'read_by' | 'starred_by' | 'reactions' | 'updated_at'
+      | 'text'
+      | 'media_url'
+      | 'media_name'
+      | 'edited'
+      | 'deleted'
+      | 'delivered_to'
+      | 'read_by'
+      | 'starred_by'
+      | 'reactions'
+      | 'updated_at'
     >
   >
 ): Promise<Message | null> {

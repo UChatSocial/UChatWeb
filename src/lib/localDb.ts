@@ -25,7 +25,7 @@ interface UChatDB extends DBSchema {
     value: Profile;
   };
   chat_prefs: {
-    key: string;
+    key: [string, string];
     value: ChatPref;
     indexes: { 'by-owner': string };
   };
@@ -323,6 +323,173 @@ export const localDb = {
       for (const [conversation_id, key_b64] of entries) {
         tx.store.put({ conversation_id, key_b64: key_b64.trim() });
       }
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async deleteMessages(messageIds: string[]): Promise<void> {
+    if (!messageIds.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('messages', 'readwrite');
+      for (const id of messageIds) {
+        if (id) tx.store.delete(id);
+      }
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async deleteMessagesForConversation(conversationId: string): Promise<void> {
+    if (!conversationId) return;
+    try {
+      const db = await getDb();
+      const keys = await db.getAllKeysFromIndex('messages', 'by-conversation', conversationId);
+      if (!keys.length) return;
+      const tx = db.transaction('messages', 'readwrite');
+      for (const key of keys) {
+        tx.store.delete(key);
+      }
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async deleteConversation(conversationId: string): Promise<void> {
+    if (!conversationId) return;
+    try {
+      const db = await getDb();
+      await db.delete('conversations', conversationId);
+      await this.deleteMessagesForConversation(conversationId);
+    } catch {
+      // Ignore
+    }
+  },
+
+  async pruneConversationsNotIn(userId: string, validIds: Set<string>): Promise<string[]> {
+    const removed: string[] = [];
+    try {
+      const db = await getDb();
+      const all = await db.getAll('conversations');
+      const staleIds = all
+        .filter(
+          (c) =>
+            Array.isArray(c.member_uids) &&
+            c.member_uids.includes(userId) &&
+            !validIds.has(c.id)
+        )
+        .map((c) => c.id);
+
+      if (!staleIds.length) return [];
+
+      const tx = db.transaction('conversations', 'readwrite');
+      for (const id of staleIds) {
+        tx.store.delete(id);
+        removed.push(id);
+      }
+      await tx.done;
+
+      for (const id of staleIds) {
+        await this.deleteMessagesForConversation(id);
+      }
+    } catch {
+      // Ignore
+    }
+    return removed;
+  },
+
+  async pruneChatPrefsNotIn(ownerId: string, validConvIds: Set<string>): Promise<void> {
+    try {
+      const db = await getDb();
+      const all = await db.getAllFromIndex('chat_prefs', 'by-owner', ownerId);
+      const stale = all.filter((p) => !validConvIds.has(p.conversation_id));
+      if (!stale.length) return;
+      const tx = db.transaction('chat_prefs', 'readwrite');
+      for (const p of stale) {
+        tx.store.delete([p.owner_id, p.conversation_id]);
+      }
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async deleteChannel(channelId: string): Promise<void> {
+    if (!channelId) return;
+    try {
+      const db = await getDb();
+      await db.delete('channels', channelId);
+      const postKeys = await db.getAllKeysFromIndex('channel_posts', 'by-channel', channelId);
+      if (postKeys.length) {
+        const tx = db.transaction('channel_posts', 'readwrite');
+        for (const key of postKeys) tx.store.delete(key);
+        await tx.done;
+      }
+    } catch {
+      // Ignore
+    }
+  },
+
+  async pruneChannelsNotIn(validIds: Set<string>): Promise<void> {
+    try {
+      const db = await getDb();
+      const all = await db.getAll('channels');
+      const stale = all.filter((c) => !validIds.has(c.id));
+      if (!stale.length) return;
+      const tx = db.transaction('channels', 'readwrite');
+      for (const c of stale) tx.store.delete(c.id);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async deleteChannelPosts(postIds: string[]): Promise<void> {
+    if (!postIds.length) return;
+    try {
+      const db = await getDb();
+      const tx = db.transaction('channel_posts', 'readwrite');
+      for (const id of postIds) {
+        if (id) tx.store.delete(id);
+      }
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async pruneChannelPostsNotIn(channelId: string, validIds: Set<string>): Promise<void> {
+    try {
+      const db = await getDb();
+      const all = await db.getAllFromIndex('channel_posts', 'by-channel', channelId);
+      const stale = all.filter((p) => !validIds.has(p.id));
+      if (!stale.length) return;
+      const tx = db.transaction('channel_posts', 'readwrite');
+      for (const p of stale) tx.store.delete(p.id);
+      await tx.done;
+    } catch {
+      // Ignore
+    }
+  },
+
+  async pruneCallsNotIn(userId: string, validIds: Set<string>): Promise<void> {
+    try {
+      const db = await getDb();
+      const all = await db.getAll('calls');
+      const stale = all.filter(
+        (c) =>
+          (c.caller_id === userId ||
+            c.callee_id === userId ||
+            (Array.isArray(c.participant_uids) && c.participant_uids.includes(userId))) &&
+          !validIds.has(c.id)
+      );
+      if (!stale.length) return;
+      const tx = db.transaction('calls', 'readwrite');
+      for (const c of stale) tx.store.delete(c.id);
       await tx.done;
     } catch {
       // Ignore

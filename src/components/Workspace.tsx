@@ -28,6 +28,7 @@ import { stripRichFormatting } from '../lib/richText';
 import {
   decryptTextEnvelope,
   encryptBytesV2,
+  evictDecryptedMediaCache,
   inferMimeType,
   isDirectTwoPartyChat,
   isEncryptedTextEnvelope,
@@ -53,6 +54,48 @@ interface WorkspaceProps {
   theme: ThemeMode;
   onSetTheme: (theme: ThemeMode) => void;
   onToggleTheme: () => void;
+}
+
+const MESSAGES_FETCH_LIMIT = 150;
+
+function isMessageGloballyDeleted(
+  msg: Pick<Message, 'deleted' | 'is_deleted' | 'deleted_at'> | IncomingMessageSummary
+): boolean {
+  return Boolean(msg.deleted || msg.is_deleted || msg.deleted_at);
+}
+
+function isMessageHiddenForUser(
+  msg: Pick<
+    Message,
+    'deleted_for' | 'hidden_for' | 'deleted_for_uids' | 'created_at'
+  > | IncomingMessageSummary,
+  myUid: string,
+  clearedAt?: string | null
+): boolean {
+  if (Array.isArray(msg.deleted_for) && msg.deleted_for.includes(myUid)) return true;
+  if (Array.isArray(msg.hidden_for) && msg.hidden_for.includes(myUid)) return true;
+  if (Array.isArray(msg.deleted_for_uids) && msg.deleted_for_uids.includes(myUid)) return true;
+  if (clearedAt) {
+    const clearedMs = new Date(clearedAt).getTime();
+    const msgMs = new Date(msg.created_at).getTime();
+    if (Number.isFinite(clearedMs) && Number.isFinite(msgMs) && msgMs <= clearedMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeDeletedMessage(msg: Message): Message {
+  if (!isMessageGloballyDeleted(msg)) return msg;
+  evictDecryptedMediaCache(msg.id, msg.media_url);
+  return {
+    ...msg,
+    deleted: true,
+    text: null,
+    media_url: null,
+    media_name: null,
+    reactions: null,
+  };
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -265,7 +308,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const refreshCalls = useCallback(async () => {
     try {
       const remoteCalls = await api.fetchCalls(myUid);
-      await localDb.putCalls(remoteCalls);
+      const validIds = new Set(remoteCalls.map((c) => c.id));
+      await Promise.all([
+        localDb.putCalls(remoteCalls),
+        localDb.pruneCallsNotIn(myUid, validIds),
+      ]);
       setCalls(remoteCalls);
       const peerIds = remoteCalls.flatMap((c) => [c.caller_id, c.callee_id]);
       ensureProfilesLoaded(peerIds, true);
@@ -283,36 +330,71 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         api.fetchChatPrefs(myUid),
       ]);
 
-      await Promise.all([
-        localDb.putConversations(remoteConvs),
+      const decryptedRemoteConvs = await decryptConversationList(remoteConvs);
+      const sortedConvs = [...decryptedRemoteConvs].sort((a, b) => {
+        const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+        const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+        return tb - ta;
+      });
+
+      const validConvIds = new Set(sortedConvs.map((c) => c.id));
+      const validPrefConvIds = new Set(remotePrefs.map((p) => p.conversation_id));
+
+      const [removedConvIds] = await Promise.all([
+        localDb.pruneConversationsNotIn(myUid, validConvIds),
+        localDb.putConversations(sortedConvs),
         localDb.putChatPrefs(remotePrefs),
+        localDb.pruneChatPrefsNotIn(myUid, validPrefConvIds),
       ]);
 
-      const decryptedRemoteConvs = await decryptConversationList(remoteConvs);
+      // Replace with authoritative server list so chats deleted on Android disappear immediately
+      setConversations(sortedConvs);
 
-      // Merge remote conversations with cached ones so local-first history remains accessible
-      let mergedList: Conversation[] = decryptedRemoteConvs;
-      setConversations((prev) => {
-        const map = new Map<string, Conversation>();
-        for (const c of prev) map.set(c.id, c);
-        for (const c of decryptedRemoteConvs) map.set(c.id, c);
-        mergedList = Array.from(map.values()).sort((a, b) => {
-          const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
-          const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
-          return tb - ta;
+      const nextPrefsMap: Record<string, ChatPref> = {};
+      for (const p of remotePrefs) nextPrefsMap[p.conversation_id] = p;
+      setChatPrefsById(nextPrefsMap);
+
+      if (removedConvIds.length > 0) {
+        const removedSet = new Set(removedConvIds);
+        setMessagesByConv((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of removedSet) {
+            if (id in next) {
+              for (const m of next[id] ?? []) {
+                evictDecryptedMediaCache(m.id, m.media_url);
+              }
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
         });
-        return mergedList;
-      });
+        setIncomingByConv((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of removedSet) {
+            if (id in next) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
 
-      setChatPrefsById((prev) => {
-        const next = { ...prev };
-        for (const p of remotePrefs) next[p.conversation_id] = p;
-        return next;
-      });
+      // If the currently open conversation was deleted or hidden on Android, close it cleanly
+      const activeConvId = selectedConvRef.current;
+      if (
+        activeConvId &&
+        (!validConvIds.has(activeConvId) || Boolean(nextPrefsMap[activeConvId]?.hidden))
+      ) {
+        setSelectedConversationId(null);
+      }
 
-      const allMemberUids = mergedList.flatMap((c) => c.member_uids || []);
+      const allMemberUids = sortedConvs.flatMap((c) => c.member_uids || []);
       void ensureProfilesLoaded([myUid, ...allMemberUids], true);
-      return mergedList;
+      return sortedConvs;
     } catch {
       // Offline / transient network error -> local IndexedDB cache stays active
       return conversationsRef.current;
@@ -325,9 +407,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         api.fetchChannels(),
         api.fetchFollowedChannels(myUid),
       ]);
-      await localDb.putChannels(remoteChannels);
+      const validIds = new Set(remoteChannels.map((c) => c.id));
+      await Promise.all([
+        localDb.putChannels(remoteChannels),
+        localDb.pruneChannelsNotIn(validIds),
+      ]);
       setChannels(remoteChannels);
       setFollowedChannelIds(new Set(followed.map((f) => f.channel_id)));
+      if (selectedChannelRef.current && !validIds.has(selectedChannelRef.current)) {
+        setSelectedChannelId(null);
+      }
     } catch {
       // Keep local cache
     }
@@ -451,19 +540,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   const loadMessagesForConversation = useCallback(
     async (convId: string, showSpinner = false) => {
-      // 1. Instant local-first read from IndexedDB
+      const clearedAt = prefsRef.current[convId]?.cleared_at ?? null;
+
+      // 1. Instant local-first read from IndexedDB (only show before first paint of this chat)
       const rawCached = await localDb.getMessages(convId);
-      const cached = await decryptMessageList(rawCached);
+      const cached = (await decryptMessageList(rawCached))
+        .filter((m) => !isMessageHiddenForUser(m, myUid, clearedAt))
+        .map(sanitizeDeletedMessage);
+
       if (cached.length > 0) {
         setMessagesByConv((prev) => {
-          const existing = prev[convId] ?? [];
-          const byId = new Map<string, Message>();
-          for (const m of existing) byId.set(m.id, m);
-          for (const m of cached) if (!byId.has(m.id)) byId.set(m.id, m);
-          const merged = Array.from(byId.values()).sort(
-            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-          );
-          return { ...prev, [convId]: merged };
+          if ((prev[convId]?.length ?? 0) > 0) return prev;
+          return { ...prev, [convId]: cached };
         });
       }
 
@@ -471,41 +559,105 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         setLoadingMessagesFor(convId);
       }
 
-      // 2. Reconcile with Supabase server (preserving older local-only messages after server cleanup!)
+      // 2. Reconcile strictly with Supabase so any message/document deleted on Android is purged
       try {
-        const rawRemote = await api.fetchMessages(convId);
-        const remote = await decryptMessageList(rawRemote);
-        await localDb.putMessages(remote);
+        const rawRemote = await api.fetchMessages(convId, MESSAGES_FETCH_LIMIT);
+        const decryptedRemote = await decryptMessageList(rawRemote);
+        const remoteIds = new Set(rawRemote.map((m) => m.id));
+        const visibleRemote = decryptedRemote
+          .filter((m) => !isMessageHiddenForUser(m, myUid, clearedAt))
+          .map(sanitizeDeletedMessage);
+        const visibleRemoteIds = new Set(visibleRemote.map((m) => m.id));
 
-        const senderIds = remote.map((m) => m.sender_id).filter(Boolean);
+        const oldestRemoteMs =
+          rawRemote.length > 0
+            ? Math.min(...rawRemote.map((m) => new Date(m.created_at).getTime()))
+            : Infinity;
+
+        // Preserve older phone-synced history ONLY if it sits strictly before a full server page
+        const existingLocal = new Map<string, Message>();
+        for (const m of cached) existingLocal.set(m.id, m);
+        for (const m of messagesByConvRef.current[convId] ?? []) existingLocal.set(m.id, m);
+
+        const staleIds: string[] = [];
+        const keptLocalOlder: Message[] = [];
+        const keptPending: Message[] = [];
+
+        for (const m of existingLocal.values()) {
+          if (m._pending) {
+            if (!remoteIds.has(m.id)) keptPending.push(m);
+            continue;
+          }
+          if (remoteIds.has(m.id)) {
+            if (!visibleRemoteIds.has(m.id)) {
+              staleIds.push(m.id);
+              evictDecryptedMediaCache(m.id, m.media_url);
+            }
+            continue;
+          }
+
+          const msgMs = new Date(m.created_at).getTime();
+          const isStrictlyOlderHistory =
+            Boolean(m._historySynced) &&
+            rawRemote.length >= MESSAGES_FETCH_LIMIT &&
+            Number.isFinite(msgMs) &&
+            msgMs < oldestRemoteMs &&
+            !isMessageHiddenForUser(m, myUid, clearedAt);
+
+          if (isStrictlyOlderHistory) {
+            keptLocalOlder.push(sanitizeDeletedMessage(m));
+          } else {
+            // Deleted on Android / Supabase -> purge from IndexedDB & UI immediately
+            staleIds.push(m.id);
+            evictDecryptedMediaCache(m.id, m.media_url);
+          }
+        }
+
+        // Also purge any remote rows hidden for this user
+        for (const m of decryptedRemote) {
+          if (!visibleRemoteIds.has(m.id)) {
+            staleIds.push(m.id);
+            evictDecryptedMediaCache(m.id, m.media_url);
+          }
+        }
+
+        await Promise.all([
+          staleIds.length > 0 ? localDb.deleteMessages(staleIds) : Promise.resolve(),
+          visibleRemote.length > 0 ? localDb.putMessages(visibleRemote) : Promise.resolve(),
+        ]);
+
+        const senderIds = visibleRemote.map((m) => m.sender_id).filter(Boolean);
         if (senderIds.length > 0) {
           void ensureProfilesLoaded(senderIds);
         }
 
-        let finalMerged: Message[] = [];
-        setMessagesByConv((prev) => {
-          const byId = new Map<string, Message>();
-          for (const m of prev[convId] ?? []) byId.set(m.id, m);
-          for (const m of cached) byId.set(m.id, m);
-          for (const m of remote) byId.set(m.id, m);
-          finalMerged = Array.from(byId.values()).sort(
-            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-          );
-          return { ...prev, [convId]: finalMerged };
-        });
+        const reconciledMap = new Map<string, Message>();
+        for (const m of keptLocalOlder) reconciledMap.set(m.id, m);
+        for (const m of visibleRemote) reconciledMap.set(m.id, m);
+        for (const m of keptPending) reconciledMap.set(m.id, m);
 
+        const finalReconciled = Array.from(reconciledMap.values()).sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        );
+
+        setMessagesByConv((prev) => ({
+          ...prev,
+          [convId]: finalReconciled,
+        }));
+
+        // Reconcile unread incoming tracking so deleted messages never stay counted
         setIncomingByConv((prev) => {
-          const convMap = { ...(prev[convId] ?? {}) };
-          for (const m of remote) {
-            if (m.sender_id !== myUid) {
-              convMap[m.id] = m;
+          const nextConvMap: Record<string, IncomingMessageSummary> = {};
+          for (const m of finalReconciled) {
+            if (m.sender_id !== myUid && !isMessageGloballyDeleted(m)) {
+              nextConvMap[m.id] = m;
             }
           }
-          return { ...prev, [convId]: convMap };
+          return { ...prev, [convId]: nextConvMap };
         });
 
         if (selectedConvRef.current === convId && !document.hidden) {
-          void markConversationReadAndDelivered(convId, remote);
+          void markConversationReadAndDelivered(convId, visibleRemote);
         }
       } catch {
         // Offline -> cached messages remain cleanly displayed
@@ -526,18 +678,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
     try {
       const remote = await api.fetchChannelPosts(channelId);
-      await localDb.putChannelPosts(remote);
-      setChannelPostsById((prev) => {
-        const byId = new Map<string, ChannelPost>();
-        for (const p of cached) byId.set(p.id, p);
-        for (const p of remote) byId.set(p.id, p);
-        return {
-          ...prev,
-          [channelId]: Array.from(byId.values()).sort(
-            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-          ),
-        };
-      });
+      const validIds = new Set(remote.map((p) => p.id));
+      await Promise.all([
+        localDb.putChannelPosts(remote),
+        localDb.pruneChannelPostsNotIn(channelId, validIds),
+      ]);
+      setChannelPostsById((prev) => ({
+        ...prev,
+        [channelId]: [...remote].sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        ),
+      }));
     } catch {
       // Keep local cache
     } finally {
@@ -615,14 +766,23 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       if (!convIds.length) return;
       try {
         const rows = await api.fetchIncomingMessagesForConversations(convIds, myUid);
-        if (!rows.length) {
-          initialUnreadSeededRef.current = true;
-          return;
+        const newlyArrivedUnread: IncomingMessageSummary[] = [];
+        const rebuiltByConv: Record<string, Record<string, IncomingMessageSummary>> = {};
+        for (const id of convIds) {
+          rebuiltByConv[id] = {};
         }
 
-        const newlyArrivedUnread: IncomingMessageSummary[] = [];
         for (const row of rows) {
-          if (!row.id || !row.conversation_id || row.sender_id === myUid || row.deleted) continue;
+          if (!row.id || !row.conversation_id || row.sender_id === myUid) continue;
+          const clearedAt = prefsRef.current[row.conversation_id]?.cleared_at ?? null;
+          if (isMessageGloballyDeleted(row) || isMessageHiddenForUser(row, myUid, clearedAt)) {
+            continue;
+          }
+          if (!rebuiltByConv[row.conversation_id]) {
+            rebuiltByConv[row.conversation_id] = {};
+          }
+          rebuiltByConv[row.conversation_id][row.id] = row;
+
           const isNew = !knownIncomingMsgIdsRef.current.has(row.id);
           knownIncomingMsgIdsRef.current.add(row.id);
           const alreadyRead = Array.isArray(row.read_by) && row.read_by.includes(myUid);
@@ -634,11 +794,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
         setIncomingByConv((prev) => {
           const next = { ...prev };
-          for (const row of rows) {
-            if (!row.id || !row.conversation_id || row.sender_id === myUid) continue;
-            const convMap = next[row.conversation_id] ? { ...next[row.conversation_id] } : {};
-            convMap[row.id] = row;
-            next[row.conversation_id] = convMap;
+          for (const id of convIds) {
+            next[id] = rebuiltByConv[id] ?? {};
           }
           return next;
         });
@@ -744,17 +901,23 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         if (Array.isArray(payloadObj.messages)) {
           for (const rawMsg of payloadObj.messages) {
             if (!rawMsg || !rawMsg.id || !rawMsg.conversation_id) continue;
-            msgMap.set(rawMsg.id, {
-              ...rawMsg,
-              member_uids: Array.isArray(rawMsg.member_uids) ? rawMsg.member_uids : [],
-              delivered_to: Array.isArray(rawMsg.delivered_to) ? rawMsg.delivered_to : [],
-              read_by: Array.isArray(rawMsg.read_by) ? rawMsg.read_by : [],
-              starred_by: Array.isArray(rawMsg.starred_by) ? rawMsg.starred_by : [],
-              forwarded: Boolean(rawMsg.forwarded),
-              edited: Boolean(rawMsg.edited),
-              deleted: Boolean(rawMsg.deleted),
-              created_at: rawMsg.created_at || new Date().toISOString(),
-            });
+            const clearedAt = prefsRef.current[rawMsg.conversation_id]?.cleared_at ?? null;
+            if (isMessageHiddenForUser(rawMsg, myUid, clearedAt)) continue;
+            msgMap.set(
+              rawMsg.id,
+              sanitizeDeletedMessage({
+                ...rawMsg,
+                member_uids: Array.isArray(rawMsg.member_uids) ? rawMsg.member_uids : [],
+                delivered_to: Array.isArray(rawMsg.delivered_to) ? rawMsg.delivered_to : [],
+                read_by: Array.isArray(rawMsg.read_by) ? rawMsg.read_by : [],
+                starred_by: Array.isArray(rawMsg.starred_by) ? rawMsg.starred_by : [],
+                forwarded: Boolean(rawMsg.forwarded),
+                edited: Boolean(rawMsg.edited),
+                deleted: Boolean(rawMsg.deleted || rawMsg.is_deleted || rawMsg.deleted_at),
+                created_at: rawMsg.created_at || new Date().toISOString(),
+                _historySynced: true,
+              })
+            );
           }
         }
       }
@@ -983,11 +1146,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       void pullHistorySyncBatches();
     }, 6000);
 
-    // Background unread & notification reconciliation every 10 seconds
+    // Background reconciliation every 10 seconds (keeps deletions, unread badges & chats synced)
     const unreadPollInterval = window.setInterval(() => {
-      const convIds = conversationsRef.current.map((c) => c.id);
-      if (convIds.length > 0) {
-        void syncIncomingUnreadMessages(convIds, true);
+      void refreshConversationsAndPrefs().then((convs) => {
+        const convIds = convs.map((c) => c.id);
+        if (convIds.length > 0) {
+          void syncIncomingUnreadMessages(convIds, true);
+        }
+      });
+      if (selectedConvRef.current) {
+        void loadMessagesForConversation(selectedConvRef.current, false);
       }
     }, 10_000);
 
@@ -998,15 +1166,126 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const unsubEvents = uchatRealtime.onEvent((evt) => {
       const t = evt.table;
 
-      // Direct idempotent merge if postgres_changes carries the exact message record
+      // Handle hard DELETE postgres_changes events immediately (messages, conversations, channels)
+      if (evt.source === 'postgres_changes' && evt.eventType === 'DELETE') {
+        const deletedId = String(evt.oldRecord?.id ?? evt.record?.id ?? '');
+        const deletedConvId = String(evt.oldRecord?.conversation_id ?? evt.record?.conversation_id ?? '');
+
+        if (t === 'messages' && deletedId) {
+          evictDecryptedMediaCache(deletedId);
+          localDb.deleteMessages([deletedId]).catch(() => {});
+          setMessagesByConv((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            const targetConvIds = deletedConvId ? [deletedConvId] : Object.keys(prev);
+            for (const cid of targetConvIds) {
+              const list = prev[cid];
+              if (list && list.some((m) => m.id === deletedId)) {
+                next[cid] = list.filter((m) => m.id !== deletedId);
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+          setIncomingByConv((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            const targetConvIds = deletedConvId ? [deletedConvId] : Object.keys(prev);
+            for (const cid of targetConvIds) {
+              if (prev[cid] && deletedId in prev[cid]) {
+                const copy = { ...prev[cid] };
+                delete copy[deletedId];
+                next[cid] = copy;
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+          void refreshConversationsAndPrefs();
+          return;
+        }
+
+        if (t === 'conversations' && deletedId) {
+          localDb.deleteConversation(deletedId).catch(() => {});
+          setConversations((prev) => prev.filter((c) => c.id !== deletedId));
+          setMessagesByConv((prev) => {
+            if (!(deletedId in prev)) return prev;
+            for (const m of prev[deletedId] ?? []) evictDecryptedMediaCache(m.id, m.media_url);
+            const next = { ...prev };
+            delete next[deletedId];
+            return next;
+          });
+          setIncomingByConv((prev) => {
+            if (!(deletedId in prev)) return prev;
+            const next = { ...prev };
+            delete next[deletedId];
+            return next;
+          });
+          if (selectedConvRef.current === deletedId) {
+            setSelectedConversationId(null);
+          }
+          return;
+        }
+
+        if (t === 'channel_posts' && deletedId) {
+          localDb.deleteChannelPosts([deletedId]).catch(() => {});
+          setChannelPostsById((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const [cid, list] of Object.entries(prev)) {
+              if (list.some((p) => p.id === deletedId)) {
+                next[cid] = list.filter((p) => p.id !== deletedId);
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+          return;
+        }
+
+        if (t === 'channels' && deletedId) {
+          localDb.deleteChannel(deletedId).catch(() => {});
+          setChannels((prev) => prev.filter((c) => c.id !== deletedId));
+          if (selectedChannelRef.current === deletedId) {
+            setSelectedChannelId(null);
+          }
+          return;
+        }
+      }
+
+      // Direct idempotent merge if postgres_changes carries the exact message record (INSERT / UPDATE)
       if (evt.source === 'postgres_changes' && t === 'messages' && evt.record) {
         const rawMsg = evt.record as unknown as Message;
         if (rawMsg.id && rawMsg.conversation_id) {
           void (async () => {
-            const [msg] = await decryptMessageList([rawMsg]);
+            const clearedAt = prefsRef.current[rawMsg.conversation_id]?.cleared_at ?? null;
+            if (isMessageHiddenForUser(rawMsg, myUid, clearedAt)) {
+              evictDecryptedMediaCache(rawMsg.id, rawMsg.media_url);
+              localDb.deleteMessages([rawMsg.id]).catch(() => {});
+              setMessagesByConv((prev) => {
+                const list = prev[rawMsg.conversation_id];
+                if (!list || !list.some((m) => m.id === rawMsg.id)) return prev;
+                return {
+                  ...prev,
+                  [rawMsg.conversation_id]: list.filter((m) => m.id !== rawMsg.id),
+                };
+              });
+              setIncomingByConv((prev) => {
+                const convMap = prev[rawMsg.conversation_id];
+                if (!convMap || !(rawMsg.id in convMap)) return prev;
+                const copy = { ...convMap };
+                delete copy[rawMsg.id];
+                return { ...prev, [rawMsg.conversation_id]: copy };
+              });
+              return;
+            }
+
+            const [decrypted] = await decryptMessageList([rawMsg]);
+            const msg = sanitizeDeletedMessage(decrypted);
+            const isDeleted = isMessageGloballyDeleted(msg);
             const isNewIncoming =
               msg.sender_id !== myUid &&
-              !msg.deleted &&
+              !isDeleted &&
               !knownIncomingMsgIdsRef.current.has(msg.id);
             knownIncomingMsgIdsRef.current.add(msg.id);
 
@@ -1023,19 +1302,40 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             });
 
             if (msg.sender_id !== myUid) {
-              setIncomingByConv((prev) => ({
-                ...prev,
-                [msg.conversation_id]: {
-                  ...(prev[msg.conversation_id] ?? {}),
-                  [msg.id]: msg,
-                },
-              }));
+              setIncomingByConv((prev) => {
+                const copy = { ...(prev[msg.conversation_id] ?? {}) };
+                if (isDeleted) {
+                  delete copy[msg.id];
+                } else {
+                  copy[msg.id] = msg;
+                }
+                return { ...prev, [msg.conversation_id]: copy };
+              });
             }
 
-            if (selectedConvRef.current === msg.conversation_id && !document.hidden) {
-              void markConversationReadAndDelivered(msg.conversation_id, [msg]);
-            } else if (evt.eventType === 'INSERT' || isNewIncoming) {
-              notifyNewMessage(msg);
+            // If a new live message arrives in a previously deleted/hidden chat, un-hide it
+            if (!isDeleted && evt.eventType === 'INSERT' && prefsRef.current[msg.conversation_id]?.hidden) {
+              const prevPref = prefsRef.current[msg.conversation_id];
+              const unhidden: ChatPref = {
+                owner_id: myUid,
+                conversation_id: msg.conversation_id,
+                pinned: prevPref?.pinned ?? false,
+                archived: prevPref?.archived ?? false,
+                muted: prevPref?.muted ?? false,
+                hidden: false,
+                unread_count: prevPref?.unread_count ?? 0,
+              };
+              setChatPrefsById((prev) => ({ ...prev, [msg.conversation_id]: unhidden }));
+              localDb.putChatPrefs([unhidden]).catch(() => {});
+              api.upsertChatPref(unhidden).catch(() => {});
+            }
+
+            if (!isDeleted) {
+              if (selectedConvRef.current === msg.conversation_id && !document.hidden) {
+                void markConversationReadAndDelivered(msg.conversation_id, [msg]);
+              } else if (evt.eventType === 'INSERT' || isNewIncoming) {
+                notifyNewMessage(msg);
+              }
             }
           })();
         }
@@ -1082,12 +1382,23 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       }
     });
 
+    const syncNowOnWake = () => {
+      void refreshConversationsAndPrefs();
+      if (selectedConvRef.current) {
+        void loadMessagesForConversation(selectedConvRef.current, false);
+        if (!document.hidden) {
+          void markConversationReadAndDelivered(selectedConvRef.current);
+        }
+      }
+    };
+
     const handleVisibilityChange = () => {
-      if (!document.hidden && selectedConvRef.current) {
-        void markConversationReadAndDelivered(selectedConvRef.current);
+      if (!document.hidden) {
+        syncNowOnWake();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', syncNowOnWake);
 
     // Gently request browser notification permission on first user interaction if not yet asked
     const requestNotificationOnGesture = () => {
@@ -1116,6 +1427,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       unsubStatus();
       unsubEvents();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', syncNowOnWake);
       window.removeEventListener('pointerdown', requestNotificationOnGesture);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       uchatRealtime.disconnect();
@@ -1586,7 +1898,20 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   };
 
   const handleDeleteMessage = async (msg: Message) => {
-    const updated: Message = { ...msg, deleted: true, text: null, updated_at: new Date().toISOString() };
+    const oldMediaUrl = msg.media_url;
+    evictDecryptedMediaCache(msg.id, oldMediaUrl);
+    const updated: Message = {
+      ...msg,
+      deleted: true,
+      text: null,
+      media_url: null,
+      media_name: null,
+      reactions: null,
+      updated_at: new Date().toISOString(),
+    };
+    const convMsgs = messagesByConvRef.current[msg.conversation_id] ?? [];
+    const isLatest = convMsgs.length > 0 && convMsgs[convMsgs.length - 1]?.id === msg.id;
+
     setMessagesByConv((prev) => ({
       ...prev,
       [msg.conversation_id]: (prev[msg.conversation_id] ?? []).map((m) =>
@@ -1594,9 +1919,25 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       ),
     }));
     await localDb.putMessages([updated]);
-    await api.updateMessage(msg.id, { deleted: true, text: null });
-    if (msg.media_url) {
-      await api.deleteMediaUrl(msg.media_url).catch(() => {});
+    await api.updateMessage(msg.id, {
+      deleted: true,
+      text: null,
+      media_url: null,
+      media_name: null,
+    });
+    if (oldMediaUrl) {
+      await api.deleteMediaUrl(oldMediaUrl).catch(() => {});
+    }
+    if (isLatest) {
+      await api
+        .updateConversation(msg.conversation_id, {
+          last_message_text: 'This message was deleted',
+          last_message_type: 'text',
+        })
+        .catch(() => {});
+      uchatRealtime.broadcastTableChanged('conversations', {
+        conversation_id: msg.conversation_id,
+      });
     }
     uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
   };
@@ -1632,24 +1973,90 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     uchatRealtime.broadcastTableChanged('messages', { conversation_id: msg.conversation_id });
   };
 
+  const handleToggleConversationPref = useCallback(
+    async (convId: string, field: 'pinned' | 'muted' | 'archived') => {
+      const prev = prefsRef.current[convId];
+      const next: ChatPref = {
+        owner_id: myUid,
+        conversation_id: convId,
+        pinned: prev?.pinned ?? false,
+        archived: prev?.archived ?? false,
+        muted: prev?.muted ?? false,
+        hidden: prev?.hidden ?? false,
+        unread_count: prev?.unread_count ?? 0,
+        [field]: !(prev?.[field] ?? false),
+      };
+      setChatPrefsById((map) => ({ ...map, [convId]: next }));
+      await localDb.putChatPrefs([next]);
+      await api.upsertChatPref(next).catch(() => {});
+      uchatRealtime.broadcastTableChanged('chat_prefs', { conversation_id: convId });
+    },
+    [myUid]
+  );
+
   const handleTogglePref = async (field: 'pinned' | 'muted' | 'archived') => {
     if (!selectedConversation) return;
-    const prev = chatPrefsById[selectedConversation.id];
-    const next: ChatPref = {
-      owner_id: myUid,
-      conversation_id: selectedConversation.id,
-      pinned: prev?.pinned ?? false,
-      archived: prev?.archived ?? false,
-      muted: prev?.muted ?? false,
-      hidden: prev?.hidden ?? false,
-      unread_count: prev?.unread_count ?? 0,
-      [field]: !(prev?.[field] ?? false),
-    };
-    setChatPrefsById((map) => ({ ...map, [selectedConversation.id]: next }));
-    await localDb.putChatPrefs([next]);
-    await api.upsertChatPref(next);
-    uchatRealtime.broadcastTableChanged('chat_prefs', { conversation_id: selectedConversation.id });
+    await handleToggleConversationPref(selectedConversation.id, field);
   };
+
+  const handleDeleteConversation = useCallback(
+    async (convId: string) => {
+      const prev = prefsRef.current[convId];
+      const nowIso = new Date().toISOString();
+      const nextPref: ChatPref = {
+        owner_id: myUid,
+        conversation_id: convId,
+        pinned: false,
+        archived: false,
+        muted: prev?.muted ?? false,
+        hidden: true,
+        unread_count: 0,
+        cleared_at: nowIso,
+      };
+
+      if (selectedConvRef.current === convId) {
+        setSelectedConversationId(null);
+      }
+
+      setChatPrefsById((map) => ({ ...map, [convId]: nextPref }));
+      setMessagesByConv((prevMsgs) => {
+        if (!(convId in prevMsgs)) return prevMsgs;
+        for (const m of prevMsgs[convId] ?? []) {
+          evictDecryptedMediaCache(m.id, m.media_url);
+        }
+        const copy = { ...prevMsgs };
+        delete copy[convId];
+        return copy;
+      });
+      setIncomingByConv((prevInc) => {
+        if (!(convId in prevInc)) return prevInc;
+        const copy = { ...prevInc };
+        delete copy[convId];
+        return copy;
+      });
+
+      await Promise.all([
+        localDb.deleteMessagesForConversation(convId),
+        localDb.putChatPrefs([nextPref]),
+      ]);
+
+      try {
+        await api.upsertChatPref({
+          owner_id: myUid,
+          conversation_id: convId,
+          pinned: false,
+          archived: false,
+          muted: prev?.muted ?? false,
+          hidden: true,
+          unread_count: 0,
+        });
+        uchatRealtime.broadcastTableChanged('chat_prefs', { conversation_id: convId });
+      } catch {
+        // Local hide already applied cleanly
+      }
+    },
+    [myUid]
+  );
 
   const handleStartDirectChat = async (peer: Profile) => {
     // Reuse existing direct conversation if one already exists
@@ -1661,6 +2068,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         c.member_uids.includes(peer.id)
     );
     if (existing) {
+      const existingPref = prefsRef.current[existing.id];
+      if (existingPref?.hidden) {
+        const unhidden: ChatPref = {
+          ...existingPref,
+          hidden: false,
+        };
+        setChatPrefsById((prev) => ({ ...prev, [existing.id]: unhidden }));
+        localDb.putChatPrefs([unhidden]).catch(() => {});
+        api.upsertChatPref(unhidden).catch(() => {});
+      }
       setActiveTab('chats');
       setSelectedConversationId(existing.id);
       return;
@@ -1849,6 +2266,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             setSelectedConversationId(id);
             setActiveTab('chats');
           }}
+          onToggleConversationPref={handleToggleConversationPref}
+          onDeleteConversation={handleDeleteConversation}
+          onMarkConversationRead={(id) => {
+            void markConversationReadAndDelivered(id);
+          }}
           channels={channels}
           followedChannelIds={followedChannelIds}
           selectedChannelId={selectedChannelId}
@@ -1914,6 +2336,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             onForwardMessage={(m) => setForwardingMsg(m)}
             onTypingActivity={handleTypingActivity}
             onTogglePref={handleTogglePref}
+            onDeleteConversation={() => handleDeleteConversation(selectedConversation.id)}
             onStartCall={(peerId, callType) => webrtc.startCall(peerId, callType)}
           />
         ) : (

@@ -655,6 +655,27 @@ export function getCachedMediaEntry(ctx: E2eeMediaContext): CacheEntry | null {
   return resolvedMediaCache.get(getCacheKey(ctx)) ?? null;
 }
 
+export function evictDecryptedMediaCache(
+  messageId?: string | null,
+  mediaUrl?: string | null
+): void {
+  if (!messageId && !mediaUrl) return;
+  for (const [key, entry] of Array.from(resolvedMediaCache.entries())) {
+    const matchesId = Boolean(messageId) && key.startsWith(`${messageId}::`);
+    const matchesUrl = Boolean(mediaUrl) && key.endsWith(`::${mediaUrl}`);
+    if (matchesId || matchesUrl) {
+      try {
+        if (entry.url.startsWith('blob:')) {
+          URL.revokeObjectURL(entry.url);
+        }
+      } catch {
+        // ignore revoke errors
+      }
+      resolvedMediaCache.delete(key);
+    }
+  }
+}
+
 /**
  * Fetches and (if needed) decrypts a media attachment into a cached Blob + Object URL.
  * Safe `data:image/` URLs are returned immediately without network calls.

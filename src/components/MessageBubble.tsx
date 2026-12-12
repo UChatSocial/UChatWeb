@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCheck,
@@ -85,8 +85,36 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onJumpToMessage,
 }) => {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [docActionBusy, setDocActionBusy] = useState<'open' | 'download' | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
+  const bubbleWrapperRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cancelBubbleLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pressStartRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => cancelBubbleLongPress();
+  }, []);
+
+  useEffect(() => {
+    if (!actionsOpen && !showEmojiPicker) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (bubbleWrapperRef.current && !bubbleWrapperRef.current.contains(e.target as Node)) {
+        setActionsOpen(false);
+        setShowEmojiPicker(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [actionsOpen, showEmojiPicker]);
 
   const memberUids =
     conversationMemberUids.length > 0 ? conversationMemberUids : message.member_uids || [];
@@ -316,20 +344,26 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       className={`group relative flex w-full min-w-0 ${isOwn ? 'justify-end' : 'justify-start'}`}
     >
       <div
+        ref={bubbleWrapperRef}
         className={`relative flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] lg:max-w-[65%] ${
           isOwn ? 'items-end' : 'items-start'
         }`}
       >
-        {/* Hover Action Toolbar */}
+        {/* Hover / Long-Press Action Toolbar */}
         {!message.deleted && (
           <div
-            className={`pointer-events-none absolute -top-8 z-20 flex items-center gap-0.5 rounded-lg border border-[#DCE6E0] bg-white/95 p-1 opacity-0 shadow-md backdrop-blur-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 dark:border-[#22372B] dark:bg-[#0E1913]/95 dark:shadow-lg ${
-              isOwn ? 'right-0' : 'left-0'
-            }`}
+            className={`absolute -top-8 z-20 flex items-center gap-0.5 rounded-lg border border-[#DCE6E0] bg-white/95 p-1 shadow-md backdrop-blur-xs transition-opacity dark:border-[#22372B] dark:bg-[#0E1913]/95 dark:shadow-lg ${
+              actionsOpen
+                ? 'pointer-events-auto opacity-100'
+                : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100'
+            } ${isOwn ? 'right-0' : 'left-0'}`}
           >
             <button
               type="button"
-              onClick={() => setShowEmojiPicker((v) => !v)}
+              onClick={() => {
+                setShowEmojiPicker((v) => !v);
+                setActionsOpen(false);
+              }}
               title="React"
               className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
             >
@@ -338,7 +372,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             {!repliesDisabled && (
               <button
                 type="button"
-                onClick={() => onReply(message)}
+                onClick={() => {
+                  onReply(message);
+                  setActionsOpen(false);
+                }}
                 title="Reply"
                 className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
               >
@@ -347,7 +384,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             )}
             <button
               type="button"
-              onClick={() => onStar(message)}
+              onClick={() => {
+                onStar(message);
+                setActionsOpen(false);
+              }}
               title={isStarred ? 'Unstar' : 'Star'}
               className={`flex h-7 w-7 items-center justify-center rounded-md hover:bg-[#EAF4EE] dark:hover:bg-[#192D22] ${
                 isStarred ? 'text-amber-500 dark:text-amber-400' : 'text-[#547060] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:text-white'
@@ -357,7 +397,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onForward(message)}
+              onClick={() => {
+                onForward(message);
+                setActionsOpen(false);
+              }}
               title="Forward"
               className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
             >
@@ -366,7 +409,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             {displayText && (
               <button
                 type="button"
-                onClick={handleCopy}
+                onClick={() => {
+                  handleCopy();
+                  setActionsOpen(false);
+                }}
                 title="Copy text"
                 className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
               >
@@ -376,7 +422,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             {isOwn && message.message_type === 'text' && displayText && (
               <button
                 type="button"
-                onClick={() => onEdit({ ...message, text: displayText })}
+                onClick={() => {
+                  onEdit({ ...message, text: displayText });
+                  setActionsOpen(false);
+                }}
                 title="Edit"
                 className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
               >
@@ -386,7 +435,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             {isOwn && (
               <button
                 type="button"
-                onClick={() => onDelete(message)}
+                onClick={() => {
+                  onDelete(message);
+                  setActionsOpen(false);
+                }}
                 title="Delete"
                 className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-red-50 hover:text-red-600 dark:text-[#9AB5A4] dark:hover:bg-red-950/60 dark:hover:text-red-400"
               >
@@ -421,6 +473,40 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
         {/* Main Message Bubble */}
         <div
+          onPointerDown={(e) => {
+            if (message.deleted) return;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            cancelBubbleLongPress();
+            pressStartRef.current = { x: e.clientX, y: e.clientY };
+            longPressTimerRef.current = window.setTimeout(() => {
+              longPressTimerRef.current = null;
+              try {
+                navigator.vibrate?.(15);
+              } catch {
+                // ignore
+              }
+              setActionsOpen(true);
+            }, 450);
+          }}
+          onPointerMove={(e) => {
+            if (!pressStartRef.current || longPressTimerRef.current === null) return;
+            if (
+              Math.abs(e.clientX - pressStartRef.current.x) > 10 ||
+              Math.abs(e.clientY - pressStartRef.current.y) > 10
+            ) {
+              cancelBubbleLongPress();
+            }
+          }}
+          onPointerUp={cancelBubbleLongPress}
+          onPointerCancel={cancelBubbleLongPress}
+          onPointerLeave={cancelBubbleLongPress}
+          onContextMenu={(e) => {
+            if (message.deleted) return;
+            e.preventDefault();
+            e.stopPropagation();
+            cancelBubbleLongPress();
+            setActionsOpen((v) => !v);
+          }}
           className={`relative max-w-full min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-[1.48] shadow-xs ${
             isOwn
               ? 'rounded-br-sm border border-[#BCE8CC] bg-[#D9F7E4] text-[#0B2416] dark:border-transparent dark:bg-[#0B3D25] dark:text-[#ECF8F0]'

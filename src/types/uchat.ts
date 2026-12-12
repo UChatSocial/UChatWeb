@@ -55,6 +55,11 @@ export interface IncomingMessageSummary {
   read_by?: string[] | null;
   delivered_to?: string[] | null;
   deleted?: boolean;
+  is_deleted?: boolean;
+  deleted_for?: string[] | null;
+  hidden_for?: string[] | null;
+  deleted_for_uids?: string[] | null;
+  deleted_at?: string | null;
   created_at: string;
 }
 
@@ -99,6 +104,8 @@ export interface ChatPref {
   muted: boolean;
   hidden: boolean;
   unread_count: number;
+  cleared_at?: string | null;
+  deleted_at?: string | null;
 }
 
 export interface Message {
@@ -119,15 +126,21 @@ export interface Message {
   forwarded: boolean;
   edited: boolean;
   deleted: boolean;
+  is_deleted?: boolean;
+  deleted_for?: string[] | null;
+  hidden_for?: string[] | null;
+  deleted_for_uids?: string[] | null;
+  deleted_at?: string | null;
   delivered_to: string[];
   read_by: string[];
   starred_by: string[];
   reactions: Record<string, string[] | string> | null;
   created_at: string;
   updated_at: string | null;
-  /** Client-only optimistic flag (never sent to DB) */
+  /** Client-only flags (never sent to DB) */
   _pending?: boolean;
   _failed?: boolean;
+  _historySynced?: boolean;
 }
 
 export interface Channel {

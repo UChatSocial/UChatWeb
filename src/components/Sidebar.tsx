@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  Bell,
   BellOff,
   Check,
   CheckCheck,
@@ -12,11 +14,13 @@ import {
   PhoneMissed,
   PhoneOutgoing,
   Pin,
+  PinOff,
   Plus,
   Radio,
   Search,
   Settings,
   Sun,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
@@ -61,6 +65,9 @@ interface SidebarProps {
   profilesById: Record<string, Profile>;
   selectedConversationId: string | null;
   onSelectConversation: (convId: string) => void;
+  onToggleConversationPref: (convId: string, field: 'pinned' | 'muted' | 'archived') => void;
+  onDeleteConversation: (convId: string) => void;
+  onMarkConversationRead: (convId: string) => void;
   channels: Channel[];
   followedChannelIds: Set<string>;
   selectedChannelId: string | null;
@@ -97,6 +104,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   profilesById,
   selectedConversationId,
   onSelectConversation,
+  onToggleConversationPref,
+  onDeleteConversation,
+  onMarkConversationRead,
   channels,
   followedChannelIds,
   selectedChannelId,
@@ -114,6 +124,74 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
+  const [actionConvId, setActionConvId] = useState<string | null>(null);
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const pressStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef<boolean>(false);
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    pressStartPosRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelLongPress();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!actionConvId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActionConvId(null);
+        setConfirmDeleteConvId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actionConvId]);
+
+  const startChatLongPress = (convId: string, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-profile-picture="true"]')) return;
+
+    cancelLongPress();
+    longPressTriggeredRef.current = false;
+    pressStartPosRef.current = { x: e.clientX, y: e.clientY };
+
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressTriggeredRef.current = true;
+      try {
+        navigator.vibrate?.(18);
+      } catch {
+        // ignore vibration unsupported
+      }
+      setConfirmDeleteConvId(null);
+      setActionConvId(convId);
+    }, 450);
+  };
+
+  const handleChatPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!pressStartPosRef.current || longPressTimerRef.current === null) return;
+    const dx = Math.abs(e.clientX - pressStartPosRef.current.x);
+    const dy = Math.abs(e.clientY - pressStartPosRef.current.y);
+    if (dx > 10 || dy > 10) {
+      cancelLongPress();
+    }
+  };
+
+  const actionConv = useMemo(
+    () => (actionConvId ? conversations.find((c) => c.id === actionConvId) ?? null : null),
+    [actionConvId, conversations]
+  );
 
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -441,9 +519,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         key={conv.id}
                         type="button"
-                        onClick={() => onSelectConversation(conv.id)}
+                        onPointerDown={(e) => startChatLongPress(conv.id, e)}
+                        onPointerMove={handleChatPointerMove}
+                        onPointerUp={cancelLongPress}
+                        onPointerCancel={cancelLongPress}
+                        onPointerLeave={cancelLongPress}
+                        onContextMenu={(e) => {
+                          const target = e.target as HTMLElement | null;
+                          if (target?.closest('[data-profile-picture="true"]')) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelLongPress();
+                          setConfirmDeleteConvId(null);
+                          setActionConvId(conv.id);
+                        }}
+                        onClick={() => {
+                          if (longPressTriggeredRef.current) {
+                            longPressTriggeredRef.current = false;
+                            return;
+                          }
+                          onSelectConversation(conv.id);
+                        }}
                         className={`flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-xl px-3 py-2.5 text-left transition-colors ${
-                          selected
+                          actionConvId === conv.id
+                            ? 'bg-[#DCF5E5] ring-1 ring-[#118746]/45 dark:bg-[#163323] dark:ring-[#25D366]/50'
+                            : selected
                             ? 'bg-[#E6F5EC] dark:bg-[#142B1E]'
                             : 'hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]'
                         }`}
@@ -701,6 +801,185 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       </div>
+
+      {/* App-like Long-Press Chat Action Sheet (Pin, Mute, Archive, Delete) */}
+      {actionConv && (() => {
+        const pref = chatPrefsById[actionConv.id];
+        const name = getConversationDisplayName(actionConv, sessionUser.user_id, profilesById);
+        const avatar = getConversationAvatar(actionConv, sessionUser.user_id, profilesById);
+        const peerUid = getPeerUid(actionConv, sessionUser.user_id);
+        const peerProfile = peerUid ? profilesById[peerUid] : undefined;
+        const peerUsernameFallback = peerUid ? actionConv.member_usernames?.[peerUid] : null;
+        const isPeerService =
+          actionConv.kind === 'direct' && isServiceAccount(peerProfile, peerUid, name);
+        const isPeerVerified =
+          actionConv.kind === 'direct' &&
+          isVerifiedAccount(peerProfile, peerUid, name, peerUsernameFallback);
+        const peerUsername = (peerProfile?.username || peerUsernameFallback || '')
+          .trim()
+          .replace(/^@+/, '');
+        const unread = unreadCountByConv[actionConv.id] ?? 0;
+        const confirmingDelete = confirmDeleteConvId === actionConv.id;
+
+        const closeMenu = () => {
+          setActionConvId(null);
+          setConfirmDeleteConvId(null);
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Chat options for ${name}`}
+            onClick={closeMenu}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-3 backdrop-blur-[2px] sm:items-center sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xs overflow-hidden rounded-2xl border border-[#D4E2DA] bg-white shadow-2xl dark:border-[#1E3327] dark:bg-[#0D1812]"
+            >
+              {/* Chat Header Summary */}
+              <div className="flex items-center justify-between gap-3 border-b border-[#E6EFEA] px-4 py-3.5 dark:border-[#192B21]">
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar
+                    src={avatar}
+                    name={name}
+                    seed={actionConv.id}
+                    size="sm"
+                    isServiceAccount={isPeerService}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1">
+                      <span className="truncate text-sm font-semibold text-[#0D2016] dark:text-white">
+                        {name}
+                      </span>
+                      {isPeerVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
+                    </div>
+                    <p className="truncate text-[11px] text-[#547060] dark:text-[#84A190]">
+                      {isPeerService
+                        ? 'Official UChat notification'
+                        : actionConv.kind === 'group'
+                        ? `${actionConv.member_uids?.length ?? 0} members`
+                        : peerUsername
+                        ? `@${peerUsername}`
+                        : 'Direct chat'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeMenu}
+                  aria-label="Close chat options"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#547060] hover:bg-[#EEF4F0] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#17281F] dark:hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {confirmingDelete ? (
+                <div className="p-4">
+                  <p className="text-sm font-semibold text-[#0D2016] dark:text-white">
+                    Delete this chat?
+                  </p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#547060] dark:text-[#8AA796]">
+                    This removes <span className="font-semibold text-[#0D2016] dark:text-white">{name}</span> and its locally cached messages from your chat list.
+                  </p>
+                  <div className="mt-4 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteConvId(null)}
+                      className="rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 text-xs font-semibold text-[#294334] hover:bg-[#EAF2ED] dark:border-[#21382B] dark:bg-[#132219] dark:text-[#CBE0D3] dark:hover:bg-[#1B2F24]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteConversation(actionConv.id);
+                        closeMenu();
+                      }}
+                      className="rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700"
+                    >
+                      Delete chat
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleConversationPref(actionConv.id, 'pinned');
+                      closeMenu();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[#0D2016] transition-colors hover:bg-[#EFF7F2] dark:text-[#E5F2EA] dark:hover:bg-[#14261C]"
+                  >
+                    {pref?.pinned ? (
+                      <PinOff className="h-4.5 w-4.5 text-[#118746] dark:text-[#25D366]" />
+                    ) : (
+                      <Pin className="h-4.5 w-4.5 text-[#118746] dark:text-[#25D366]" />
+                    )}
+                    <span>{pref?.pinned ? 'Unpin chat' : 'Pin chat'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleConversationPref(actionConv.id, 'muted');
+                      closeMenu();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[#0D2016] transition-colors hover:bg-[#EFF7F2] dark:text-[#E5F2EA] dark:hover:bg-[#14261C]"
+                  >
+                    {pref?.muted ? (
+                      <Bell className="h-4.5 w-4.5 text-[#547060] dark:text-[#8DAA99]" />
+                    ) : (
+                      <BellOff className="h-4.5 w-4.5 text-[#547060] dark:text-[#8DAA99]" />
+                    )}
+                    <span>{pref?.muted ? 'Unmute notifications' : 'Mute notifications'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleConversationPref(actionConv.id, 'archived');
+                      closeMenu();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[#0D2016] transition-colors hover:bg-[#EFF7F2] dark:text-[#E5F2EA] dark:hover:bg-[#14261C]"
+                  >
+                    <Archive className="h-4.5 w-4.5 text-[#547060] dark:text-[#8DAA99]" />
+                    <span>{pref?.archived ? 'Unarchive chat' : 'Archive chat'}</span>
+                  </button>
+
+                  {unread > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onMarkConversationRead(actionConv.id);
+                        closeMenu();
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[#0D2016] transition-colors hover:bg-[#EFF7F2] dark:text-[#E5F2EA] dark:hover:bg-[#14261C]"
+                    >
+                      <CheckCheck className="h-4.5 w-4.5 text-[#118746] dark:text-[#25D366]" />
+                      <span>Mark as read</span>
+                    </button>
+                  )}
+
+                  <div className="my-1.5 border-t border-[#E6EFEA] dark:border-[#192B21]" />
+
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteConvId(actionConv.id)}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-4.5 w-4.5" />
+                    <span>Delete chat</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

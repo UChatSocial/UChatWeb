@@ -19,6 +19,7 @@ import {
   Send,
   Smile,
   Star,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
@@ -130,6 +131,7 @@ interface ChatPaneProps {
   onForwardMessage: (msg: Message) => void;
   onTypingActivity: () => void;
   onTogglePref: (field: 'pinned' | 'muted' | 'archived') => void;
+  onDeleteConversation?: () => void;
   onStartCall: (peerId: string, callType: CallType) => void;
 }
 
@@ -151,6 +153,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onForwardMessage,
   onTypingActivity,
   onTogglePref,
+  onDeleteConversation,
   onStartCall,
 }) => {
   const [draft, setDraft] = useState('');
@@ -165,10 +168,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const [lightbox, setLightbox] = useState<{
     url: string;
     caption?: string | null;
     fileName?: string;
+    isProfilePicture?: boolean;
   } | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -246,6 +251,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setShowSearchBar(false);
       setSearchQuery('');
       setShowEmojiMenu(false);
+      setConfirmDeleteChat(false);
       window.setTimeout(() => {
         bottomRef.current?.scrollIntoView({ behavior: 'auto' });
       }, 30);
@@ -953,18 +959,31 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
           <div className="flex-1 overflow-y-auto p-5">
             <div className="flex flex-col items-center text-center">
-              <Avatar
-                src={avatarUrl}
-                name={displayName}
-                seed={conversation.id}
-                size="xl"
-                isServiceAccount={isPeerService}
-                online={
-                  conversation.kind === 'direct' && !isOfficialChat
-                    ? Boolean(peerProfile?.online)
-                    : undefined
-                }
-              />
+              <div
+                onClick={() => {
+                  if (avatarUrl && !isPeerService) {
+                    setLightbox({
+                      url: avatarUrl,
+                      fileName: `${displayName}.jpg`,
+                      isProfilePicture: true,
+                    });
+                  }
+                }}
+                className={avatarUrl && !isPeerService ? 'cursor-pointer' : undefined}
+              >
+                <Avatar
+                  src={avatarUrl}
+                  name={displayName}
+                  seed={conversation.id}
+                  size="xl"
+                  isServiceAccount={isPeerService}
+                  online={
+                    conversation.kind === 'direct' && !isOfficialChat
+                      ? Boolean(peerProfile?.online)
+                      : undefined
+                  }
+                />
+              </div>
               <div className="mt-3.5 flex items-center justify-center gap-1.5">
                 <h4 className="text-base font-bold text-[#0D2016] dark:text-white">{displayName}</h4>
                 {isPeerVerified && <VerifiedBadge className="h-4 w-4" />}
@@ -1022,6 +1041,45 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   {chatPref?.archived ? 'Unarchive chat' : 'Archive chat'}
                 </span>
               </button>
+              {onDeleteConversation && (
+                confirmDeleteChat ? (
+                  <div className="rounded-lg border border-red-200 bg-red-50/80 p-2.5 dark:border-red-900/50 dark:bg-red-950/30">
+                    <p className="text-[11px] font-medium text-red-700 dark:text-red-300">
+                      Delete this chat from your list?
+                    </p>
+                    <div className="mt-2 flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteChat(false)}
+                        className="rounded-md border border-[#D4E2DA] bg-white px-2.5 py-1 text-[11px] font-medium text-[#294334] hover:bg-[#F2F7F4] dark:border-[#21382B] dark:bg-[#101C15] dark:text-[#CBE0D3]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteChat(false);
+                          onDeleteConversation();
+                        }}
+                        className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteChat(true)}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/35"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Trash2 className="h-4 w-4" />
+                      Delete chat
+                    </span>
+                  </button>
+                )
+              )}
             </div>
 
             {/* Group Members */}
@@ -1189,9 +1247,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <img
             src={lightbox.url}
             alt={lightbox.fileName || 'Full size preview'}
+            data-profile-picture={lightbox.isProfilePicture ? 'true' : undefined}
             referrerPolicy="no-referrer"
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+            className={`${
+              lightbox.isProfilePicture ? 'allow-profile-media ' : ''
+            }max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl`}
           />
           {lightbox.caption && (
             <div
