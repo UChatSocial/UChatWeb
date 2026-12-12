@@ -188,11 +188,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [calls, profilesById, search, sessionUser.user_id]);
 
   return (
-    <div className="flex h-full w-full shrink-0 border-r border-[#DCE6E0] bg-white md:w-[400px] lg:w-[430px] dark:border-[#192A21] dark:bg-[#0B140F]">
+    <div className="flex h-full w-full shrink-0 overflow-hidden border-r border-[#DCE6E0] bg-white md:w-[320px] lg:w-[360px] xl:w-[390px] dark:border-[#192A21] dark:bg-[#0B140F]">
       {/* Left Narrow Navigation Rail */}
       <nav
         aria-label="Primary sections"
-        className="flex w-15 shrink-0 flex-col items-center justify-between border-r border-[#E2EBE5] bg-[#F5F9F6] py-3.5 dark:border-[#17261E] dark:bg-[#09110D]"
+        className="flex w-14 shrink-0 flex-col items-center justify-between border-r border-[#E2EBE5] bg-[#F5F9F6] py-3.5 dark:border-[#17261E] dark:bg-[#09110D]"
       >
         <div className="flex flex-col items-center gap-2">
           {/* Brand Emblem */}
@@ -391,7 +391,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* Scrollable Items */}
-        <div className="flex-1 overflow-y-auto px-2 pb-4">
+        <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-4">
           {activeTab === 'chats' && (
             <>
               {filteredConversations.length === 0 ? (
@@ -442,7 +442,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         key={conv.id}
                         type="button"
                         onClick={() => onSelectConversation(conv.id)}
-                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                        className={`flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-xl px-3 py-2.5 text-left transition-colors ${
                           selected
                             ? 'bg-[#E6F5EC] dark:bg-[#142B1E]'
                             : 'hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]'

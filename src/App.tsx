@@ -98,7 +98,7 @@ export default function App() {
 
   if (!isDesktopView) {
     return (
-      <div className="h-full w-full overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
+      <div className="fixed inset-0 h-dvh w-full overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
         <MobileUnsupportedScreen theme={theme} onToggleTheme={toggleTheme} />
       </div>
     );
@@ -106,7 +106,7 @@ export default function App() {
 
   if (restoringSession) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
+      <div className="fixed inset-0 flex h-dvh w-full flex-col items-center justify-center gap-4 overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
         <UChatLogo className="h-16 w-16 shadow-xl shadow-black/15 dark:shadow-black/40" />
         <div className="flex items-center gap-2 text-xs text-[#547060] dark:text-[#8AA796]">
           <Loader2 className="h-4 w-4 animate-spin text-[#118746] dark:text-[#25D366]" />
@@ -117,7 +117,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-full w-full overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
+    <div className="fixed inset-0 h-dvh w-full overflow-hidden bg-[#F4F7F5] text-[#0D2016] dark:bg-[#08100C] dark:text-[#E9F2EC]">
       {sessionUser ? (
         <Workspace
           sessionUser={sessionUser}

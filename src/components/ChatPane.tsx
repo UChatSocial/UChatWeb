@@ -13,7 +13,6 @@ import {
   Loader2,
   Lock,
   Mic,
-  Paperclip,
   Phone,
   Pin,
   Search,
@@ -49,6 +48,7 @@ import {
 import { stripRichFormatting } from '../lib/richText';
 import {
   getFileBadgeLabel,
+  isEncryptedTextEnvelope,
   triggerObjectUrlDownload,
 } from '../lib/e2eeMedia';
 import { Avatar } from './Avatar';
@@ -64,6 +64,30 @@ const COMPOSER_EMOJIS = [
   '👏', '🤝', '😅', '😢', '😮', '🤩', '🫶', '✅',
 ];
 
+const VIDEO_FILE_EXTENSIONS = new Set([
+  'mp4',
+  'mov',
+  'avi',
+  'mkv',
+  'webm',
+  'm4v',
+  '3gp',
+  'wmv',
+  'flv',
+  'mpeg',
+  'mpg',
+  'ogv',
+]);
+
+function isVideoFile(file: File): boolean {
+  if (file.type && file.type.toLowerCase().startsWith('video/')) return true;
+  const parts = file.name.toLowerCase().split('.');
+  if (parts.length > 1 && VIDEO_FILE_EXTENSIONS.has(parts[parts.length - 1])) {
+    return true;
+  }
+  return false;
+}
+
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -73,7 +97,7 @@ function formatFileSize(bytes: number): string {
 
 interface PendingAttachment {
   file: File;
-  type: 'image' | 'video' | 'document';
+  type: 'image' | 'document';
   previewUrl?: string;
 }
 
@@ -89,7 +113,7 @@ interface ChatPaneProps {
   onSendText: (text: string, replyTo: Message | null) => Promise<void>;
   onSendMedia: (
     file: Blob,
-    messageType: Extract<MessageType, 'image' | 'video' | 'document' | 'voice'>,
+    messageType: Extract<MessageType, 'image' | 'document' | 'voice'>,
     meta: {
       fileName?: string;
       caption?: string;
@@ -137,7 +161,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showEmojiMenu, setShowEmojiMenu] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -153,7 +176,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const prevConvIdRef = useRef<string>(conversation.id);
   const prevMsgCountRef = useRef<number>(messages.length);
@@ -223,7 +245,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setUploadError(null);
       setShowSearchBar(false);
       setSearchQuery('');
-      setShowAttachMenu(false);
       setShowEmojiMenu(false);
       window.setTimeout(() => {
         bottomRef.current?.scrollIntoView({ behavior: 'auto' });
@@ -290,7 +311,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setUploadingMedia(true);
       setUploadProgress(0);
       setShowEmojiMenu(false);
-      setShowAttachMenu(false);
       try {
         await onSendMedia(
           attachment.file,
@@ -346,13 +366,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const handleFileChange = (
     e: React.ChangeEvent<HTMLInputElement>,
-    type: 'image' | 'video' | 'document'
+    type: 'image' | 'document'
   ) => {
     if (isOfficialChat || uploadingMedia) return;
     const file = e.target.files?.[0];
     e.target.value = '';
-    setShowAttachMenu(false);
     if (!file) return;
+
+    if (isVideoFile(file)) {
+      setUploadError('Sending videos is not supported on UChat Web.');
+      return;
+    }
+
+    if (type === 'image' && file.type && !file.type.toLowerCase().startsWith('image/')) {
+      setUploadError('Please select a valid image file.');
+      return;
+    }
 
     setUploadError(null);
     setEditingMsg(null);
@@ -383,11 +412,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   };
 
   return (
-    <div className="relative flex h-full min-w-0 flex-1 overflow-hidden">
+    <div className="relative flex h-full w-full min-w-0 flex-1 overflow-hidden">
       {/* Main Conversation Column */}
-      <div className="flex h-full min-w-0 flex-1 flex-col">
+      <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         {/* Chat Header */}
-        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#DCE6E0] bg-white px-4 dark:border-[#192A21] dark:bg-[#0D1612]">
+        <header className="flex h-16 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[#DCE6E0] bg-white px-4 dark:border-[#192A21] dark:bg-[#0D1612]">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -520,91 +549,93 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
 
-        {/* Messages Timeline */}
-        <div
-          ref={listRef}
-          onScroll={handleScroll}
-          className="uchat-canvas-bg relative flex-1 overflow-y-auto px-4 py-5 sm:px-8"
-        >
-          {loadingMessages && messages.length === 0 ? (
-            <div className="flex h-full items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-[#118746] dark:text-[#25D366]" />
-            </div>
-          ) : visibleMessages.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center text-center">
-              <div className="rounded-xl border border-[#D4E2DA] bg-white/95 px-5 py-4 text-xs text-[#4E6B5A] shadow-2xs dark:border-[#1A2D22] dark:bg-[#0E1813]/90 dark:text-[#8BA796]">
-                {searchQuery
-                  ? 'No messages match your search.'
-                  : 'No messages yet. Say hello to start syncing in real time.'}
+        {/* Messages Timeline (Fixed Viewport Scroll Container — Strictly Vertical Only) */}
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div
+            ref={listRef}
+            onScroll={handleScroll}
+            className="uchat-canvas-bg h-full w-full overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-6"
+          >
+            {loadingMessages && messages.length === 0 ? (
+              <div className="flex h-full items-center justify-center">
+                <Loader2 className="h-6 w-6 animate-spin text-[#118746] dark:text-[#25D366]" />
               </div>
-            </div>
-          ) : (
-            <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
-              {visibleMessages.map((msg, idx) => {
-                const prev = visibleMessages[idx - 1];
-                const currDate = formatDateDivider(msg.created_at);
-                const prevDate = prev ? formatDateDivider(prev.created_at) : null;
-                const showDate = currDate !== prevDate;
-
-                return (
-                  <React.Fragment key={msg.id}>
-                    {showDate && (
-                      <div className="my-2 flex justify-center">
-                        <span className="rounded-lg border border-[#D4E2DA] bg-white/95 px-3 py-1 text-[11px] font-medium text-[#4E6B5A] shadow-2xs dark:border-[#1B2D22] dark:bg-[#0D1712]/90 dark:text-[#8DAA99]">
-                          {currDate}
-                        </span>
-                      </div>
-                    )}
-                    <MessageBubble
-                      message={msg}
-                      isOwn={msg.sender_id === myUserId}
-                      isGroup={conversation.kind === 'group'}
-                      convKind={conversation.kind}
-                      conversationMemberUids={conversation.member_uids || []}
-                      syncedE2eeKey={syncedE2eeKey}
-                      myUserId={myUserId}
-                      senderProfile={profilesById[msg.sender_id]}
-                      repliesDisabled={isOfficialChat}
-                      onReply={(m) => {
-                        if (isOfficialChat) return;
-                        setEditingMsg(null);
-                        setReplyTo(m);
-                        inputRef.current?.focus();
-                      }}
-                      onReact={onReactMessage}
-                      onStar={onStarMessage}
-                      onEdit={startEditing}
-                      onDelete={onDeleteMessage}
-                      onForward={onForwardMessage}
-                      onOpenImage={(url, caption, fileName) =>
-                        setLightbox({ url, caption, fileName })
-                      }
-                      onJumpToMessage={handleJumpToMessage}
-                    />
-                  </React.Fragment>
-                );
-              })}
-
-              {typing && (
-                <div className="flex justify-start pt-1">
-                  <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-[#DCE6E0] bg-white px-4 py-2.5 shadow-2xs dark:border-[#1B2B22] dark:bg-[#131F19]">
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] [animation-delay:-0.2s] dark:bg-[#25D366]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] [animation-delay:-0.1s] dark:bg-[#25D366]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] dark:bg-[#25D366]" />
-                  </div>
+            ) : visibleMessages.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center text-center">
+                <div className="rounded-xl border border-[#D4E2DA] bg-white/95 px-5 py-4 text-xs text-[#4E6B5A] shadow-2xs dark:border-[#1A2D22] dark:bg-[#0E1813]/90 dark:text-[#8BA796]">
+                  {searchQuery
+                    ? 'No messages match your search.'
+                    : 'No messages yet. Say hello to start syncing in real time.'}
                 </div>
-              )}
+              </div>
+            ) : (
+              <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-2.5">
+                {visibleMessages.map((msg, idx) => {
+                  const prev = visibleMessages[idx - 1];
+                  const currDate = formatDateDivider(msg.created_at);
+                  const prevDate = prev ? formatDateDivider(prev.created_at) : null;
+                  const showDate = currDate !== prevDate;
 
-              <div ref={bottomRef} />
-            </div>
-          )}
+                  return (
+                    <React.Fragment key={msg.id}>
+                      {showDate && (
+                        <div className="my-2 flex justify-center">
+                          <span className="rounded-lg border border-[#D4E2DA] bg-white/95 px-3 py-1 text-[11px] font-medium text-[#4E6B5A] shadow-2xs dark:border-[#1B2D22] dark:bg-[#0D1712]/90 dark:text-[#8DAA99]">
+                            {currDate}
+                          </span>
+                        </div>
+                      )}
+                      <MessageBubble
+                        message={msg}
+                        isOwn={msg.sender_id === myUserId}
+                        isGroup={conversation.kind === 'group'}
+                        convKind={conversation.kind}
+                        conversationMemberUids={conversation.member_uids || []}
+                        syncedE2eeKey={syncedE2eeKey}
+                        myUserId={myUserId}
+                        senderProfile={profilesById[msg.sender_id]}
+                        repliesDisabled={isOfficialChat}
+                        onReply={(m) => {
+                          if (isOfficialChat) return;
+                          setEditingMsg(null);
+                          setReplyTo(m);
+                          inputRef.current?.focus();
+                        }}
+                        onReact={onReactMessage}
+                        onStar={onStarMessage}
+                        onEdit={startEditing}
+                        onDelete={onDeleteMessage}
+                        onForward={onForwardMessage}
+                        onOpenImage={(url, caption, fileName) =>
+                          setLightbox({ url, caption, fileName })
+                        }
+                        onJumpToMessage={handleJumpToMessage}
+                      />
+                    </React.Fragment>
+                  );
+                })}
+
+                {typing && (
+                  <div className="flex justify-start pt-1">
+                    <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-[#DCE6E0] bg-white px-4 py-2.5 shadow-2xs dark:border-[#1B2B22] dark:bg-[#131F19]">
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] [animation-delay:-0.2s] dark:bg-[#25D366]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] [animation-delay:-0.1s] dark:bg-[#25D366]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#118746] dark:bg-[#25D366]" />
+                    </div>
+                  </div>
+                )}
+
+                <div ref={bottomRef} />
+              </div>
+            )}
+          </div>
 
           {showScrollBottom && (
             <button
               type="button"
               onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
               aria-label="Scroll to latest message"
-              className="fixed right-8 bottom-24 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-[#D4E2DA] bg-white text-[#118746] shadow-lg hover:bg-[#EEF8F2] dark:border-[#233A2D] dark:bg-[#0E1A14] dark:text-[#25D366] dark:shadow-xl dark:hover:bg-[#16291F]"
+              className="absolute right-5 bottom-4 z-20 flex h-10 w-10 items-center justify-center rounded-full border border-[#D4E2DA] bg-white text-[#118746] shadow-lg hover:bg-[#EEF8F2] dark:border-[#233A2D] dark:bg-[#0E1A14] dark:text-[#25D366] dark:shadow-xl dark:hover:bg-[#16291F]"
             >
               <ArrowDown className="h-4 w-4" />
             </button>
@@ -612,7 +643,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </div>
 
         {/* Composer Area */}
-        <footer className="relative shrink-0 border-t border-[#DCE6E0] bg-white px-4 py-3 dark:border-[#192A21] dark:bg-[#0D1612]">
+        <footer className="relative shrink-0 min-w-0 border-t border-[#DCE6E0] bg-white px-3 py-2.5 sm:px-4 dark:border-[#192A21] dark:bg-[#0D1612]">
           {isOfficialChat ? (
             <div
               role="status"
@@ -660,16 +691,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       />
                     ) : (
                       <div className="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg bg-[#DFF4E7] text-[#0E7A3E] dark:bg-[#193224] dark:text-[#25D366]">
-                        {pendingAttachment.type === 'video' ? (
-                          <Video className="h-5 w-5" />
-                        ) : (
-                          <>
-                            <FileText className="h-4 w-4" />
-                            <span className="mt-0.5 font-mono text-[8.5px] font-bold">
-                              {getFileBadgeLabel(pendingAttachment.file.name)}
-                            </span>
-                          </>
-                        )}
+                        <FileText className="h-4 w-4" />
+                        <span className="mt-0.5 font-mono text-[8.5px] font-bold">
+                          {getFileBadgeLabel(pendingAttachment.file.name)}
+                        </span>
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
@@ -721,9 +746,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     <div className="mt-0.5 truncate text-xs text-[#4E6B5A] dark:text-[#9BB7A6]">
                       {editingMsg
                         ? stripRichFormatting(editingMsg.text)
-                        : stripRichFormatting(replyTo?.text) ||
-                          replyTo?.media_name ||
-                          replyTo?.message_type}
+                        : replyTo?.text && !isEncryptedTextEnvelope(replyTo.text)
+                        ? stripRichFormatting(replyTo.text)
+                        : replyTo?.media_name ||
+                          (replyTo?.text && isEncryptedTextEnvelope(replyTo.text)
+                            ? 'Encrypted message'
+                            : replyTo?.message_type)}
                     </div>
                   </div>
                   <button
@@ -759,37 +787,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 </div>
               )}
 
-              {/* Attachment Menu */}
-              {showAttachMenu && (
-                <div className="absolute bottom-18 left-14 z-30 w-48 rounded-xl border border-[#DCE6E0] bg-white p-1.5 shadow-xl dark:border-[#22392B] dark:bg-[#0F1B15] dark:shadow-2xl">
-                  <button
-                    type="button"
-                    onClick={() => imageInputRef.current?.click()}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-                  >
-                    <ImageIcon className="h-4 w-4 text-[#118746] dark:text-[#25D366]" />
-                    <span>Photo / Image</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => docInputRef.current?.click()}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-                  >
-                    <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                    <span>Document / PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => videoInputRef.current?.click()}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#1D3527] hover:bg-[#EEF6F1] dark:text-[#D6E6DC] dark:hover:bg-[#182B20]"
-                  >
-                    <Video className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                    <span>Video</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Hidden File Inputs */}
+              {/* Hidden File Inputs (Images & Documents only — Videos disabled) */}
               <input
                 ref={imageInputRef}
                 type="file"
@@ -798,21 +796,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 onChange={(e) => handleFileChange(e, 'image')}
               />
               <input
-                ref={videoInputRef}
-                type="file"
-                accept="video/*"
-                className="hidden"
-                onChange={(e) => handleFileChange(e, 'video')}
-              />
-              <input
                 ref={docInputRef}
                 type="file"
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,application/pdf,*/*"
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.json,.zip,.rar,.7z,application/pdf"
                 className="hidden"
                 onChange={(e) => handleFileChange(e, 'document')}
               />
 
-              <div className="flex items-end gap-1.5">
+              <div className="flex min-w-0 items-end gap-1.5">
                 {recordingVoice ? (
                   <VoiceRecorderBar
                     onCancel={() => setRecordingVoice(false)}
@@ -847,10 +838,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     <button
                       type="button"
                       disabled={uploadingMedia}
-                      onClick={() => {
-                        setShowEmojiMenu((v) => !v);
-                        setShowAttachMenu(false);
-                      }}
+                      onClick={() => setShowEmojiMenu((v) => !v)}
                       title="Emoji"
                       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-50 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
                     >
@@ -861,7 +849,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       type="button"
                       disabled={uploadingMedia}
                       onClick={() => {
-                        setShowAttachMenu(false);
                         setShowEmojiMenu(false);
                         imageInputRef.current?.click();
                       }}
@@ -876,7 +863,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       type="button"
                       disabled={uploadingMedia}
                       onClick={() => {
-                        setShowAttachMenu(false);
                         setShowEmojiMenu(false);
                         docInputRef.current?.click();
                       }}
@@ -887,21 +873,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       <FileText className="h-5 w-5" />
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAttachMenu((v) => !v);
-                        setShowEmojiMenu(false);
-                      }}
-                      disabled={uploadingMedia}
-                      title="More attachments"
-                      aria-label="More attachments"
-                      className="relative flex h-10 w-9 shrink-0 items-center justify-center rounded-xl text-[#547060] transition-colors hover:bg-[#EEF4F0] hover:text-[#0D2016] disabled:opacity-50 dark:text-[#8DAA99] dark:hover:bg-[#16271E] dark:hover:text-white"
-                    >
-                      <Paperclip className="h-4.5 w-4.5" />
-                    </button>
-
-                    <div className="flex flex-1 items-center rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1E3226] dark:bg-[#121F18] dark:focus-within:border-[#25D366]/60 dark:focus-within:bg-[#121F18]">
+                    <div className="flex min-w-0 flex-1 items-center rounded-xl border border-[#D4E2DA] bg-[#F5F9F6] px-3.5 py-2 focus-within:border-[#118746]/60 focus-within:bg-white dark:border-[#1E3226] dark:bg-[#121F18] dark:focus-within:border-[#25D366]/60 dark:focus-within:bg-[#121F18]">
                       <textarea
                         ref={inputRef}
                         rows={1}
@@ -965,7 +937,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
       {/* Collapsible Chat Info Drawer */}
       {showInfoDrawer && (
-        <aside className="flex h-full w-80 shrink-0 flex-col border-l border-[#DCE6E0] bg-white dark:border-[#192A21] dark:bg-[#0B140F]">
+        <aside className="flex h-full w-72 shrink-0 flex-col overflow-hidden border-l border-[#DCE6E0] bg-white lg:w-80 dark:border-[#192A21] dark:bg-[#0B140F]">
           <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#DCE6E0] px-4 dark:border-[#192A21]">
             <h3 className="text-sm font-semibold text-[#0D2016] dark:text-white">
               {conversation.kind === 'group' ? 'Group info' : 'Contact info'}
@@ -1167,7 +1139,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       className="block w-full rounded-lg bg-[#F2F7F4] px-3 py-2 text-left text-xs text-[#1D3527] hover:bg-[#E6F1EB] dark:bg-[#121F18] dark:text-[#CBE0D3] dark:hover:bg-[#192B21]"
                     >
                       <div className="truncate">
-                        {stripRichFormatting(m.text) || m.media_name || m.message_type}
+                        {m.text && !isEncryptedTextEnvelope(m.text)
+                          ? stripRichFormatting(m.text)
+                          : m.media_name ||
+                            (m.text && isEncryptedTextEnvelope(m.text)
+                              ? 'Encrypted message'
+                              : m.message_type)}
                       </div>
                     </button>
                   ))}

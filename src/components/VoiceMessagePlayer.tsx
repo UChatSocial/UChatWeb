@@ -184,7 +184,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
 
   if (encryptedUnavailable) {
     return (
-      <div className="flex min-w-[215px] max-w-[280px] items-center gap-2.5 py-1 text-xs text-[#4E6B5A] dark:text-[#95B5A2]">
+      <div className="flex w-full min-w-0 max-w-[270px] items-center gap-2.5 py-1 text-xs text-[#4E6B5A] dark:text-[#95B5A2]">
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 dark:bg-black/25">
           <Lock className="h-3.5 w-3.5" />
         </div>
@@ -204,7 +204,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
   };
 
   return (
-    <div className="flex min-w-[215px] max-w-[280px] items-center gap-3 py-1">
+    <div className="flex w-full min-w-[180px] max-w-[270px] items-center gap-3 py-1">
       {resolvedSrc && <audio ref={audioRef} src={resolvedSrc} preload="metadata" />}
 
       <button

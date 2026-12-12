@@ -26,9 +26,11 @@ import {
 } from '../lib/utils';
 import { stripRichFormatting } from '../lib/richText';
 import {
+  decryptTextEnvelope,
   encryptBytesV2,
   inferMimeType,
   isDirectTwoPartyChat,
+  isEncryptedTextEnvelope,
   primeDecryptedMediaCache,
 } from '../lib/e2eeMedia';
 import { useWebRTC } from '../hooks/useWebRTC';
@@ -102,6 +104,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const prefsRef = useRef<Record<string, ChatPref>>({});
   const conversationsRef = useRef<Conversation[]>([]);
   const messagesByConvRef = useRef<Record<string, Message[]>>({});
+  const e2eeKeysRef = useRef<Record<string, string>>({});
   const incomingByConvRef = useRef<Record<string, Record<string, IncomingMessageSummary>>>({});
   const knownIncomingMsgIdsRef = useRef<Set<string>>(new Set());
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
@@ -132,8 +135,86 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     messagesByConvRef.current = messagesByConv;
   }, [messagesByConv]);
   useEffect(() => {
+    e2eeKeysRef.current = e2eeKeysByConv;
+  }, [e2eeKeysByConv]);
+  useEffect(() => {
     incomingByConvRef.current = incomingByConv;
   }, [incomingByConv]);
+
+  const decryptConversationList = useCallback(
+    async (list: Conversation[], keysOverride?: Record<string, string>): Promise<Conversation[]> => {
+      const keys = keysOverride ?? e2eeKeysRef.current;
+      return Promise.all(
+        list.map(async (conv) => {
+          if (!isEncryptedTextEnvelope(conv.last_message_text)) return conv;
+          const res = await decryptTextEnvelope(conv.last_message_text, {
+            conversationId: conv.id,
+            memberUids: conv.member_uids || [],
+            convKind: conv.kind,
+            syncedKeyB64: keys[conv.id] ?? null,
+          });
+          if (!res.failed && res.wasEncrypted) {
+            return { ...conv, last_message_text: res.text };
+          }
+          return conv;
+        })
+      );
+    },
+    []
+  );
+
+  const decryptMessageList = useCallback(
+    async (
+      list: Message[],
+      convLookup?: Map<string, Conversation>,
+      keysOverride?: Record<string, string>
+    ): Promise<Message[]> => {
+      const keys = keysOverride ?? e2eeKeysRef.current;
+      return Promise.all(
+        list.map(async (msg) => {
+          const textEnc = isEncryptedTextEnvelope(msg.text);
+          const replyEnc = isEncryptedTextEnvelope(msg.reply_to_text);
+          if (!textEnc && !replyEnc) return msg;
+
+          const conv =
+            convLookup?.get(msg.conversation_id) ??
+            conversationsRef.current.find((c) => c.id === msg.conversation_id);
+          const memberUids =
+            conv?.member_uids && conv.member_uids.length > 0
+              ? conv.member_uids
+              : msg.member_uids || [];
+          const opts = {
+            conversationId: msg.conversation_id,
+            memberUids,
+            convKind: conv?.kind,
+            syncedKeyB64: keys[msg.conversation_id] ?? null,
+          };
+
+          let nextText = msg.text;
+          let nextReply = msg.reply_to_text;
+          let changed = false;
+
+          if (textEnc) {
+            const res = await decryptTextEnvelope(msg.text, opts);
+            if (!res.failed && res.wasEncrypted) {
+              nextText = res.text;
+              changed = true;
+            }
+          }
+          if (replyEnc) {
+            const res = await decryptTextEnvelope(msg.reply_to_text, opts);
+            if (!res.failed && res.wasEncrypted) {
+              nextReply = res.text;
+              changed = true;
+            }
+          }
+
+          return changed ? { ...msg, text: nextText, reply_to_text: nextReply } : msg;
+        })
+      );
+    },
+    []
+  );
 
   const myProfile = profilesById[myUid] ?? null;
 
@@ -207,12 +288,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         localDb.putChatPrefs(remotePrefs),
       ]);
 
+      const decryptedRemoteConvs = await decryptConversationList(remoteConvs);
+
       // Merge remote conversations with cached ones so local-first history remains accessible
-      let mergedList: Conversation[] = remoteConvs;
+      let mergedList: Conversation[] = decryptedRemoteConvs;
       setConversations((prev) => {
         const map = new Map<string, Conversation>();
         for (const c of prev) map.set(c.id, c);
-        for (const c of remoteConvs) map.set(c.id, c);
+        for (const c of decryptedRemoteConvs) map.set(c.id, c);
         mergedList = Array.from(map.values()).sort((a, b) => {
           const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
           const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
@@ -234,7 +317,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       // Offline / transient network error -> local IndexedDB cache stays active
       return conversationsRef.current;
     }
-  }, [ensureProfilesLoaded, myUid]);
+  }, [decryptConversationList, ensureProfilesLoaded, myUid]);
 
   const refreshChannels = useCallback(async () => {
     try {
@@ -369,7 +452,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const loadMessagesForConversation = useCallback(
     async (convId: string, showSpinner = false) => {
       // 1. Instant local-first read from IndexedDB
-      const cached = await localDb.getMessages(convId);
+      const rawCached = await localDb.getMessages(convId);
+      const cached = await decryptMessageList(rawCached);
       if (cached.length > 0) {
         setMessagesByConv((prev) => {
           const existing = prev[convId] ?? [];
@@ -389,7 +473,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       // 2. Reconcile with Supabase server (preserving older local-only messages after server cleanup!)
       try {
-        const remote = await api.fetchMessages(convId);
+        const rawRemote = await api.fetchMessages(convId);
+        const remote = await decryptMessageList(rawRemote);
         await localDb.putMessages(remote);
 
         const senderIds = remote.map((m) => m.sender_id).filter(Boolean);
@@ -428,7 +513,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         setLoadingMessagesFor((curr) => (curr === convId ? null : curr));
       }
     },
-    [ensureProfilesLoaded, markConversationReadAndDelivered, myUid]
+    [decryptMessageList, ensureProfilesLoaded, markConversationReadAndDelivered, myUid]
   );
 
   const loadPostsForChannel = useCallback(async (channelId: string) => {
@@ -476,34 +561,50 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       const title = conv
         ? getConversationDisplayName(conv, myUid, profilesRef.current)
         : senderProfile?.display_name || msg.sender_name || 'New UChat message';
-      const strippedText = stripRichFormatting(msg.text).trim();
-      const body =
-        strippedText ||
-        (msg.message_type === 'image'
-          ? '📷 Photo'
-          : msg.message_type === 'document' || msg.message_type === 'file'
-          ? '📄 Document'
-          : msg.message_type === 'voice'
-          ? 'Voice message'
-          : msg.message_type
-          ? `Sent a ${msg.message_type}`
-          : 'New message');
 
-      try {
-        const notif = new Notification(title, {
-          body,
-          icon: '/pwa-192x192.png',
-          tag: `uchat-${msg.conversation_id}`,
-        });
-        notif.onclick = () => {
-          window.focus();
-          setActiveTab('chats');
-          setSelectedConversationId(msg.conversation_id);
-          notif.close();
-        };
-      } catch {
-        // Ignore notification errors in restricted contexts
-      }
+      void (async () => {
+        let resolvedMsgText = msg.text;
+        if (isEncryptedTextEnvelope(msg.text)) {
+          const dec = await decryptTextEnvelope(msg.text, {
+            conversationId: msg.conversation_id,
+            memberUids: conv?.member_uids || [],
+            convKind: conv?.kind,
+            syncedKeyB64: e2eeKeysRef.current[msg.conversation_id] ?? null,
+          });
+          resolvedMsgText = !dec.failed ? dec.text : '';
+        }
+
+        const strippedText = stripRichFormatting(resolvedMsgText).trim();
+        const body =
+          strippedText ||
+          (msg.message_type === 'image'
+            ? '📷 Photo'
+            : msg.message_type === 'document' || msg.message_type === 'file'
+            ? '📄 Document'
+            : msg.message_type === 'voice'
+            ? 'Voice message'
+            : isEncryptedTextEnvelope(msg.text)
+            ? '🔒 Encrypted message'
+            : msg.message_type
+            ? `Sent a ${msg.message_type}`
+            : 'New message');
+
+        try {
+          const notif = new Notification(title, {
+            body,
+            icon: '/pwa-192x192.png',
+            tag: `uchat-${msg.conversation_id}`,
+          });
+          notif.onclick = () => {
+            window.focus();
+            setActiveTab('chats');
+            setSelectedConversationId(msg.conversation_id);
+            notif.close();
+          };
+        } catch {
+          // Ignore notification errors in restricted contexts
+        }
+      })();
     },
     [myUid]
   );
@@ -664,9 +765,29 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         totalBatches: latestTotalBatches,
       });
 
-      const mergedConvs = Array.from(convMap.values());
-      const mergedMsgs = Array.from(msgMap.values());
       const hasSyncedKeys = Object.keys(syncedKeysMap).length > 0;
+      const mergedKeysMap = hasSyncedKeys
+        ? { ...e2eeKeysRef.current, ...syncedKeysMap }
+        : e2eeKeysRef.current;
+
+      if (hasSyncedKeys) {
+        e2eeKeysRef.current = mergedKeysMap;
+        setE2eeKeysByConv(mergedKeysMap);
+      }
+
+      const mergedConvs = await decryptConversationList(
+        Array.from(convMap.values()),
+        mergedKeysMap
+      );
+      const convLookup = new Map<string, Conversation>();
+      for (const c of conversationsRef.current) convLookup.set(c.id, c);
+      for (const c of mergedConvs) convLookup.set(c.id, c);
+
+      const mergedMsgs = await decryptMessageList(
+        Array.from(msgMap.values()),
+        convLookup,
+        mergedKeysMap
+      );
 
       // 1. Save merged conversations, messages & E2EE keys into IndexedDB first
       await Promise.all([
@@ -674,10 +795,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         mergedMsgs.length > 0 ? localDb.putMessages(mergedMsgs) : Promise.resolve(),
         hasSyncedKeys ? localDb.putE2eeKeys(syncedKeysMap) : Promise.resolve(),
       ]);
-
-      if (hasSyncedKeys) {
-        setE2eeKeysByConv((prev) => ({ ...prev, ...syncedKeysMap }));
-      }
 
       // 2. Immediately ACK processed batch IDs so temporary chunks are deleted from Supabase
       if (batchIds.length > 0) {
@@ -776,7 +893,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         void pullHistorySyncBatches();
       }
     }
-  }, [ensureProfilesLoaded, myUid]);
+  }, [decryptConversationList, decryptMessageList, ensureProfilesLoaded, myUid]);
 
   // Initial Hydrate: Local-first IndexedDB -> Live Supabase -> Realtime Connect
   useEffect(() => {
@@ -802,12 +919,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       ]);
 
       if (!active) return;
-      if (cachedConvs.length) setConversations(cachedConvs);
+      if (Object.keys(cachedE2eeKeys).length) {
+        e2eeKeysRef.current = cachedE2eeKeys;
+        setE2eeKeysByConv(cachedE2eeKeys);
+      }
+      if (cachedConvs.length) {
+        const decryptedCachedConvs = await decryptConversationList(cachedConvs, cachedE2eeKeys);
+        if (active) setConversations(decryptedCachedConvs);
+      }
       if (Object.keys(cachedPrefs).length) setChatPrefsById(cachedPrefs);
       if (Object.keys(cachedProfiles).length) setProfilesById(cachedProfiles);
       if (cachedChannels.length) setChannels(cachedChannels);
       if (cachedCalls.length) setCalls(cachedCalls);
-      if (Object.keys(cachedE2eeKeys).length) setE2eeKeysByConv(cachedE2eeKeys);
 
       if (cachedAllMsgs.length) {
         const seededIncoming: Record<string, Record<string, IncomingMessageSummary>> = {};
@@ -877,41 +1000,44 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
       // Direct idempotent merge if postgres_changes carries the exact message record
       if (evt.source === 'postgres_changes' && t === 'messages' && evt.record) {
-        const msg = evt.record as unknown as Message;
-        if (msg.id && msg.conversation_id) {
-          const isNewIncoming =
-            msg.sender_id !== myUid &&
-            !msg.deleted &&
-            !knownIncomingMsgIdsRef.current.has(msg.id);
-          knownIncomingMsgIdsRef.current.add(msg.id);
+        const rawMsg = evt.record as unknown as Message;
+        if (rawMsg.id && rawMsg.conversation_id) {
+          void (async () => {
+            const [msg] = await decryptMessageList([rawMsg]);
+            const isNewIncoming =
+              msg.sender_id !== myUid &&
+              !msg.deleted &&
+              !knownIncomingMsgIdsRef.current.has(msg.id);
+            knownIncomingMsgIdsRef.current.add(msg.id);
 
-          localDb.putMessages([msg]).catch(() => {});
-          setMessagesByConv((prev) => {
-            const list = prev[msg.conversation_id] ?? [];
-            const exists = list.some((m) => m.id === msg.id);
-            const next = exists
-              ? list.map((m) => (m.id === msg.id ? msg : m))
-              : [...list, msg].sort(
-                  (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-                );
-            return { ...prev, [msg.conversation_id]: next };
-          });
+            localDb.putMessages([msg]).catch(() => {});
+            setMessagesByConv((prev) => {
+              const list = prev[msg.conversation_id] ?? [];
+              const exists = list.some((m) => m.id === msg.id);
+              const next = exists
+                ? list.map((m) => (m.id === msg.id ? msg : m))
+                : [...list, msg].sort(
+                    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+                  );
+              return { ...prev, [msg.conversation_id]: next };
+            });
 
-          if (msg.sender_id !== myUid) {
-            setIncomingByConv((prev) => ({
-              ...prev,
-              [msg.conversation_id]: {
-                ...(prev[msg.conversation_id] ?? {}),
-                [msg.id]: msg,
-              },
-            }));
-          }
+            if (msg.sender_id !== myUid) {
+              setIncomingByConv((prev) => ({
+                ...prev,
+                [msg.conversation_id]: {
+                  ...(prev[msg.conversation_id] ?? {}),
+                  [msg.id]: msg,
+                },
+              }));
+            }
 
-          if (selectedConvRef.current === msg.conversation_id && !document.hidden) {
-            void markConversationReadAndDelivered(msg.conversation_id, [msg]);
-          } else if (evt.eventType === 'INSERT' || isNewIncoming) {
-            notifyNewMessage(msg);
-          }
+            if (selectedConvRef.current === msg.conversation_id && !document.hidden) {
+              void markConversationReadAndDelivered(msg.conversation_id, [msg]);
+            } else if (evt.eventType === 'INSERT' || isNewIncoming) {
+              notifyNewMessage(msg);
+            }
+          })();
         }
         void refreshConversationsAndPrefs();
         return;
@@ -995,6 +1121,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       uchatRealtime.disconnect();
     };
   }, [
+    decryptConversationList,
+    decryptMessageList,
     ensureProfilesLoaded,
     loadMessagesForConversation,
     loadPostsForChannel,
@@ -1008,6 +1136,73 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     syncIncomingUnreadMessages,
     webrtc.syncCallsNow,
   ]);
+
+  // Re-decrypt any loaded conversations/messages if phone-synced E2EE keys arrive later
+  useEffect(() => {
+    if (Object.keys(e2eeKeysByConv).length === 0) return;
+    let active = true;
+
+    const redecrypt = async () => {
+      const currentConvs = conversationsRef.current;
+      const encryptedConvs = currentConvs.filter((c) =>
+        isEncryptedTextEnvelope(c.last_message_text)
+      );
+      if (encryptedConvs.length > 0) {
+        const decrypted = await decryptConversationList(encryptedConvs, e2eeKeysByConv);
+        if (!active) return;
+        const changed = decrypted.filter(
+          (c, i) => c.last_message_text !== encryptedConvs[i].last_message_text
+        );
+        if (changed.length > 0) {
+          const byId = new Map(changed.map((c) => [c.id, c]));
+          setConversations((prev) => prev.map((c) => byId.get(c.id) ?? c));
+          localDb.putConversations(changed).catch(() => {});
+        }
+      }
+
+      const convLookup = new Map(currentConvs.map((c) => [c.id, c]));
+      setMessagesByConv((prev) => {
+        const entriesWithCipher = Object.entries(prev).filter(([, list]) =>
+          list.some(
+            (m) =>
+              isEncryptedTextEnvelope(m.text) || isEncryptedTextEnvelope(m.reply_to_text)
+          )
+        );
+        if (entriesWithCipher.length === 0) return prev;
+
+        void (async () => {
+          const updates: Record<string, Message[]> = {};
+          const changedMsgs: Message[] = [];
+          for (const [convId, list] of entriesWithCipher) {
+            const decryptedList = await decryptMessageList(list, convLookup, e2eeKeysByConv);
+            if (!active) return;
+            let convChanged = false;
+            for (let i = 0; i < decryptedList.length; i++) {
+              if (
+                decryptedList[i].text !== list[i].text ||
+                decryptedList[i].reply_to_text !== list[i].reply_to_text
+              ) {
+                convChanged = true;
+                changedMsgs.push(decryptedList[i]);
+              }
+            }
+            if (convChanged) updates[convId] = decryptedList;
+          }
+          if (!active || Object.keys(updates).length === 0) return;
+          setMessagesByConv((latest) => ({ ...latest, ...updates }));
+          if (changedMsgs.length > 0) {
+            localDb.putMessages(changedMsgs).catch(() => {});
+          }
+        })();
+        return prev;
+      });
+    };
+
+    void redecrypt();
+    return () => {
+      active = false;
+    };
+  }, [decryptConversationList, decryptMessageList, e2eeKeysByConv]);
 
   // Periodic session validation via `uchat_validate_session()` (revocation from Android Linked Devices)
   useEffect(() => {
@@ -1283,7 +1478,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   const handleSendMedia = async (
     file: Blob,
-    messageType: Extract<MessageType, 'image' | 'video' | 'document' | 'voice'>,
+    messageType: Extract<MessageType, 'image' | 'document' | 'voice'>,
     meta: {
       fileName?: string;
       caption?: string;
@@ -1295,9 +1490,15 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   ) => {
     if (!selectedConversation) return;
 
+    if (
+      (file.type && file.type.toLowerCase().startsWith('video/')) ||
+      (meta.fileName && /\.(mp4|mov|avi|mkv|webm|m4v|3gp|wmv|flv|mpeg|mpg|ogv)$/i.test(meta.fileName))
+    ) {
+      throw new Error('Sending videos is not supported on UChat Web.');
+    }
+
     const folderMap = {
       image: 'images',
-      video: 'videos',
       voice: 'audio',
       document: 'documents',
     } as const;
@@ -1354,8 +1555,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ? 'image/jpeg'
           : messageType === 'voice'
           ? 'audio/mp4'
-          : messageType === 'video'
-          ? 'video/mp4'
           : 'application/octet-stream'
       );
     primeDecryptedMediaCache(msgId, publicUrl, file, realMime);
@@ -1609,7 +1808,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     (activeTab === 'channels' && Boolean(selectedChannel));
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#F4F7F5] dark:bg-[#08100C]">
+    <div className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-[#F4F7F5] dark:bg-[#08100C]">
       {historySyncBanner.active && (
         <div
           role="status"
@@ -1632,9 +1831,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       {/* Left Sidebar (hidden on mobile when a conversation or channel is open) */}
-      <div className={`${hasOpenRightPane ? 'hidden md:flex' : 'flex'} h-full w-full md:w-auto`}>
+      <div className={`${hasOpenRightPane ? 'hidden md:flex' : 'flex'} h-full w-full min-w-0 shrink-0 overflow-hidden md:w-auto`}>
         <Sidebar
           sessionUser={sessionUser}
           myProfile={myProfile}

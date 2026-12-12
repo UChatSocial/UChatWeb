@@ -12,6 +12,79 @@ const IV_LENGTH = 12;
 const HEADER_LENGTH = UCE2EE_MAGIC.length + IV_LENGTH; // 24 bytes
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const ENCRYPTED_TEXT_ENVELOPE_REGEX =
+  /^e2ee:v\d+:([A-Za-z0-9+/=_-]+)(?::([A-Za-z0-9+/=_-]+))?$/;
+
+const decryptedTextCache = new Map<string, string>();
+const candidateKeysCache = new Map<string, Promise<CryptoKey[]>>();
+
+function decodeBase64ToBytes(b64: string): Uint8Array | null {
+  try {
+    const normalized = b64.trim().replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const padded = normalized + '='.repeat(padLen);
+    const binary = atob(padded);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function isEncryptedTextEnvelope(text: string | null | undefined): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('e2ee:')) return false;
+  return ENCRYPTED_TEXT_ENVELOPE_REGEX.test(trimmed);
+}
+
+async function deriveHkdfAesKey(
+  ikmStr: string,
+  saltStr: string,
+  infoStr: string
+): Promise<CryptoKey | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  try {
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(ikmStr),
+      'HKDF',
+      false,
+      ['deriveKey']
+    );
+    return await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: encoder.encode(saltStr),
+        info: encoder.encode(infoStr),
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function deriveSha256AesKey(seed: string): Promise<CryptoKey | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  try {
+    const hash = await crypto.subtle.digest('SHA-256', encoder.encode(seed));
+    return await crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, [
+      'decrypt',
+    ]);
+  } catch {
+    return null;
+  }
+}
 
 export interface E2eeMediaContext {
   messageId?: string;
@@ -114,21 +187,12 @@ export async function deriveDirectV2Key(
   conversationId: string,
   memberUids: string[]
 ): Promise<CryptoKey | null> {
-  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
   const pair = getDistinctDirectMemberUids(memberUids);
   if (!pair || !conversationId) return null;
-
-  const ikm = encoder.encode(`uchat-direct-e2ee-v2:${pair[0]}:${pair[1]}:${conversationId}`);
-  const salt = encoder.encode('uchat-e2ee-salt-v2-direct');
-  const info = encoder.encode(`uchat-e2ee-v2:${conversationId}`);
-
-  const baseKey = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt, info },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
+  return deriveHkdfAesKey(
+    `uchat-direct-e2ee-v2:${pair[0]}:${pair[1]}:${conversationId}`,
+    'uchat-e2ee-salt-v2-direct',
+    `uchat-e2ee-v2:${conversationId}`
   );
 }
 
@@ -140,24 +204,217 @@ export async function importSyncedAesKey(base64Key: string): Promise<CryptoKey |
   if (!base64Key || typeof base64Key !== 'string') return null;
 
   try {
-    const normalized = base64Key.trim().replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (normalized.length % 4)) % 4;
-    const padded = normalized + '='.repeat(padLen);
-    const binary = atob(padded);
-    const raw = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      raw[i] = binary.charCodeAt(i);
-    }
-    if (raw.byteLength !== 16 && raw.byteLength !== 24 && raw.byteLength !== 32) {
+    const raw = decodeBase64ToBytes(base64Key);
+    if (!raw || (raw.byteLength !== 16 && raw.byteLength !== 24 && raw.byteLength !== 32)) {
       return null;
     }
-    return await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, [
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    return await crypto.subtle.importKey('raw', copy, { name: 'AES-GCM' }, false, [
       'encrypt',
       'decrypt',
     ]);
   } catch {
     return null;
   }
+}
+
+/**
+ * Builds and caches all candidate conversation AES-256-GCM keys (phone-synced key first,
+ * followed by deterministic v2/v1 HKDF and SHA-256 derivations matching UChat Android).
+ */
+async function getCandidateKeysForConversation(opts: {
+  conversationId: string;
+  memberUids: string[];
+  convKind?: string;
+  syncedKeyB64?: string | null;
+}): Promise<CryptoKey[]> {
+  const pair = getDistinctDirectMemberUids(opts.memberUids);
+  const cacheKey = `${opts.conversationId}::${pair ? `${pair[0]}:${pair[1]}` : 'nodirect'}::${
+    opts.syncedKeyB64?.trim() || ''
+  }`;
+
+  const cached = candidateKeysCache.get(cacheKey);
+  if (cached) return cached;
+
+  const task = (async (): Promise<CryptoKey[]> => {
+    const keys: CryptoKey[] = [];
+    const pushIf = (k: CryptoKey | null) => {
+      if (k) keys.push(k);
+    };
+
+    if (opts.syncedKeyB64) {
+      pushIf(await importSyncedAesKey(opts.syncedKeyB64));
+    }
+
+    const convId = opts.conversationId;
+    if (pair && convId) {
+      const [u0, u1] = pair;
+      // Primary Android v2 direct HKDF key
+      pushIf(
+        await deriveHkdfAesKey(
+          `uchat-direct-e2ee-v2:${u0}:${u1}:${convId}`,
+          'uchat-e2ee-salt-v2-direct',
+          `uchat-e2ee-v2:${convId}`
+        )
+      );
+      // Direct HKDF v1 variant
+      pushIf(
+        await deriveHkdfAesKey(
+          `uchat-direct-e2ee-v1:${u0}:${u1}:${convId}`,
+          'uchat-e2ee-salt-v1-direct',
+          `uchat-e2ee-v1:${convId}`
+        )
+      );
+      // Direct HKDF without v2 in info
+      pushIf(
+        await deriveHkdfAesKey(
+          `uchat-direct-e2ee-v2:${u0}:${u1}:${convId}`,
+          'uchat-e2ee-salt-v2-direct',
+          `uchat-e2ee:${convId}`
+        )
+      );
+      // SHA-256 direct key derivations
+      const directSeeds = [
+        `uchat-direct-e2ee-v2:${u0}:${u1}:${convId}`,
+        `uchat-direct-e2ee-v1:${u0}:${u1}:${convId}`,
+        `uchat-e2ee-v1:${u0}:${u1}:${convId}`,
+        `uchat-e2ee-v1:${convId}:${u0}:${u1}`,
+        `${u0}:${u1}:${convId}`,
+        `${convId}:${u0}:${u1}`,
+      ];
+      for (const seed of directSeeds) {
+        pushIf(await deriveSha256AesKey(seed));
+      }
+    }
+
+    if (convId) {
+      // Group / conversation-scoped derivations
+      pushIf(
+        await deriveHkdfAesKey(
+          `uchat-group-e2ee-v2:${convId}`,
+          'uchat-e2ee-salt-v2-group',
+          `uchat-e2ee-v2:${convId}`
+        )
+      );
+      pushIf(
+        await deriveHkdfAesKey(
+          `uchat-e2ee-v1:${convId}`,
+          'uchat-e2ee-salt-v1',
+          `uchat-e2ee-v1:${convId}`
+        )
+      );
+      const convSeeds = [`uchat-e2ee-v2:${convId}`, `uchat-e2ee-v1:${convId}`, convId];
+      for (const seed of convSeeds) {
+        pushIf(await deriveSha256AesKey(seed));
+      }
+    }
+
+    return keys;
+  })();
+
+  candidateKeysCache.set(cacheKey, task);
+  return task;
+}
+
+export function getCachedDecryptedText(
+  rawText: string | null | undefined,
+  conversationId: string
+): string | null {
+  if (!rawText) return null;
+  return decryptedTextCache.get(`${conversationId}::${rawText.trim()}`) ?? null;
+}
+
+/**
+ * Automatically decrypts Android `e2ee:v1:<iv_b64>:<ct_b64>` (and `e2ee:v2:...`) text strings
+ * using the conversation's synced or deterministically derived AES-256-GCM keys.
+ * Returns `{ text, wasEncrypted, failed }`.
+ */
+export async function decryptTextEnvelope(
+  rawText: string | null | undefined,
+  opts: {
+    conversationId: string;
+    memberUids: string[];
+    convKind?: string;
+    syncedKeyB64?: string | null;
+  }
+): Promise<{ text: string; wasEncrypted: boolean; failed: boolean }> {
+  if (!rawText || typeof rawText !== 'string') {
+    return { text: '', wasEncrypted: false, failed: false };
+  }
+
+  const trimmed = rawText.trim();
+  const match = ENCRYPTED_TEXT_ENVELOPE_REGEX.exec(trimmed);
+  if (!match) {
+    return { text: rawText, wasEncrypted: false, failed: false };
+  }
+
+  const cacheKey = `${opts.conversationId}::${trimmed}`;
+  const cached = decryptedTextCache.get(cacheKey);
+  if (cached !== undefined) {
+    return { text: cached, wasEncrypted: true, failed: false };
+  }
+
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    return { text: '', wasEncrypted: true, failed: true };
+  }
+
+  let ivBytes: Uint8Array | null = null;
+  let ctBytes: Uint8Array | null = null;
+
+  if (match[2]) {
+    ivBytes = decodeBase64ToBytes(match[1]);
+    ctBytes = decodeBase64ToBytes(match[2]);
+  } else {
+    const combined = decodeBase64ToBytes(match[1]);
+    if (combined && combined.byteLength >= IV_LENGTH + 16) {
+      ivBytes = combined.slice(0, IV_LENGTH);
+      ctBytes = combined.slice(IV_LENGTH);
+    }
+  }
+
+  if (!ivBytes || !ctBytes || ivBytes.byteLength < 12 || ctBytes.byteLength < 16) {
+    return { text: '', wasEncrypted: true, failed: true };
+  }
+
+  const ivCopy = new Uint8Array(ivBytes.byteLength);
+  ivCopy.set(ivBytes);
+  const ctCopy = new Uint8Array(ctBytes.byteLength);
+  ctCopy.set(ctBytes);
+
+  const candidateKeys = await getCandidateKeysForConversation(opts);
+  const convIdAad = opts.conversationId ? encoder.encode(opts.conversationId) : null;
+
+  for (const key of candidateKeys) {
+    try {
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: ivCopy },
+        key,
+        ctCopy
+      );
+      const plaintext = decoder.decode(plainBuf);
+      decryptedTextCache.set(cacheKey, plaintext);
+      return { text: plaintext, wasEncrypted: true, failed: false };
+    } catch {
+      // Also try with conversationId as AAD if standard decryption failed
+      if (convIdAad) {
+        try {
+          const plainBuf = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: ivCopy, additionalData: convIdAad },
+            key,
+            ctCopy
+          );
+          const plaintext = decoder.decode(plainBuf);
+          decryptedTextCache.set(cacheKey, plaintext);
+          return { text: plaintext, wasEncrypted: true, failed: false };
+        } catch {
+          // Continue to next candidate key
+        }
+      }
+    }
+  }
+
+  return { text: '', wasEncrypted: true, failed: true };
 }
 
 /**
@@ -192,7 +449,7 @@ export async function encryptBytesV2(
 
 /**
  * Decrypts raw bytes if they start with the 12-byte `UCE2EEV1\x00\x00\x00\x01` magic header.
- * Tries the phone-synced conversation key first, then falls back to deterministic v2 HKDF key.
+ * Tries the phone-synced conversation key first, then falls back to deterministic v2/v1 keys.
  */
 export async function decryptBytesWithKeys(
   rawBytes: Uint8Array,
@@ -214,21 +471,7 @@ export async function decryptBytesWithKeys(
 
   const iv = rawBytes.slice(UCE2EE_MAGIC.length, HEADER_LENGTH);
   const ciphertext = rawBytes.slice(HEADER_LENGTH);
-
-  const candidateKeys: CryptoKey[] = [];
-
-  if (opts.syncedKeyB64) {
-    const syncedKey = await importSyncedAesKey(opts.syncedKeyB64);
-    if (syncedKey) candidateKeys.push(syncedKey);
-  }
-
-  if (
-    opts.convKind === 'direct' ||
-    getDistinctDirectMemberUids(opts.memberUids) !== null
-  ) {
-    const v2Key = await deriveDirectV2Key(opts.conversationId, opts.memberUids);
-    if (v2Key) candidateKeys.push(v2Key);
-  }
+  const candidateKeys = await getCandidateKeysForConversation(opts);
 
   for (const key of candidateKeys) {
     try {

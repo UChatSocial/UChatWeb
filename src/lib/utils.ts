@@ -397,9 +397,29 @@ export function isTypingActive(conv: Conversation, myUid: string): boolean {
   return Date.now() - ts < 7000;
 }
 
+const RAW_E2EE_PREVIEW_REGEX = /^e2ee:v\d+:[A-Za-z0-9+/=_-]+(?::[A-Za-z0-9+/=_-]+)?$/;
+
 export function getLastMessagePreview(conv: Conversation): string {
   if (conv.last_message_text) {
-    const stripped = stripRichFormatting(conv.last_message_text).trim();
+    const trimmed = conv.last_message_text.trim();
+    if (RAW_E2EE_PREVIEW_REGEX.test(trimmed)) {
+      switch (conv.last_message_type) {
+        case 'image':
+          return '📷 Photo';
+        case 'video':
+          return 'Video';
+        case 'voice':
+          return 'Voice message';
+        case 'audio':
+          return 'Audio';
+        case 'document':
+        case 'file':
+          return '📄 Document';
+        default:
+          return '🔒 Encrypted message';
+      }
+    }
+    const stripped = stripRichFormatting(trimmed).trim();
     if (stripped) return stripped;
   }
   switch (conv.last_message_type) {

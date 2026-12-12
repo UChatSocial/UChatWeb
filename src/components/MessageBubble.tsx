@@ -29,9 +29,12 @@ import {
 } from '../lib/utils';
 import { stripRichFormatting } from '../lib/richText';
 import {
+  decryptTextEnvelope,
   downloadOrOpenAttachment,
+  getCachedDecryptedText,
   getCleanDownloadFileName,
   getFileBadgeLabel,
+  isEncryptedTextEnvelope,
   isLikelyEncryptedUrl,
   resolveDecryptedMedia,
 } from '../lib/e2eeMedia';
@@ -84,6 +87,101 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [docActionBusy, setDocActionBusy] = useState<'open' | 'download' | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
+
+  const memberUids =
+    conversationMemberUids.length > 0 ? conversationMemberUids : message.member_uids || [];
+  const memberUidsKey = memberUids.join(',');
+
+  // Automatic decryption for Android e2ee:v1 / e2ee:v2 text & reply quotes (never shows raw ciphertext)
+  const rawTextIsEncrypted = isEncryptedTextEnvelope(message.text);
+  const cachedPlainText = rawTextIsEncrypted
+    ? getCachedDecryptedText(message.text, message.conversation_id)
+    : null;
+
+  const [resolvedText, setResolvedText] = useState<string | null>(
+    rawTextIsEncrypted ? cachedPlainText : message.text
+  );
+  const [textEncryptedUnavailable, setTextEncryptedUnavailable] = useState<boolean>(false);
+
+  const rawReplyIsEncrypted = isEncryptedTextEnvelope(message.reply_to_text);
+  const cachedReplyPlain = rawReplyIsEncrypted
+    ? getCachedDecryptedText(message.reply_to_text, message.conversation_id)
+    : null;
+  const [resolvedReplyText, setResolvedReplyText] = useState<string | null>(
+    rawReplyIsEncrypted ? cachedReplyPlain : message.reply_to_text
+  );
+
+  useEffect(() => {
+    if (!rawTextIsEncrypted) {
+      setResolvedText(message.text);
+      setTextEncryptedUnavailable(false);
+      return;
+    }
+
+    const cached = getCachedDecryptedText(message.text, message.conversation_id);
+    if (cached !== null) {
+      setResolvedText(cached);
+      setTextEncryptedUnavailable(false);
+      return;
+    }
+
+    let cancelled = false;
+    setTextEncryptedUnavailable(false);
+    decryptTextEnvelope(message.text, {
+      conversationId: message.conversation_id,
+      memberUids,
+      convKind,
+      syncedKeyB64: syncedE2eeKey,
+    }).then((res) => {
+      if (cancelled) return;
+      if (!res.failed) {
+        setResolvedText(res.text);
+        setTextEncryptedUnavailable(false);
+      } else {
+        setResolvedText(null);
+        setTextEncryptedUnavailable(true);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [message.text, message.conversation_id, rawTextIsEncrypted, memberUidsKey, convKind, syncedE2eeKey]);
+
+  useEffect(() => {
+    if (!rawReplyIsEncrypted) {
+      setResolvedReplyText(message.reply_to_text);
+      return;
+    }
+
+    const cached = getCachedDecryptedText(message.reply_to_text, message.conversation_id);
+    if (cached !== null) {
+      setResolvedReplyText(cached);
+      return;
+    }
+
+    let cancelled = false;
+    decryptTextEnvelope(message.reply_to_text, {
+      conversationId: message.conversation_id,
+      memberUids,
+      convKind,
+      syncedKeyB64: syncedE2eeKey,
+    }).then((res) => {
+      if (cancelled) return;
+      if (!res.failed) {
+        setResolvedReplyText(res.text);
+      } else {
+        setResolvedReplyText('Encrypted message');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [message.reply_to_text, message.conversation_id, rawReplyIsEncrypted, memberUidsKey, convKind, syncedE2eeKey]);
+
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(
     message.message_type === 'video' &&
       isSafeMediaUrl(message.media_url) &&
@@ -93,11 +191,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   );
   const [videoLocked, setVideoLocked] = useState(false);
 
-  const memberUids =
-    conversationMemberUids.length > 0 ? conversationMemberUids : message.member_uids || [];
-  const memberUidsKey = memberUids.join(',');
-
-  // Decrypt `.enc` videos if present
+  // Decrypt `.enc` incoming videos if present
   useEffect(() => {
     if (message.message_type !== 'video' || !isSafeMediaUrl(message.media_url)) {
       return;
@@ -154,9 +248,27 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     (isSenderService ? 'Service Notification' : senderProfile?.username ? `@${senderProfile.username}` : null);
   const showSenderHeader = !isOwn && Boolean(resolvedSenderName) && (isGroup || isSenderVerified);
 
+  const displayText =
+    resolvedText && !isEncryptedTextEnvelope(resolvedText) ? resolvedText : null;
+
+  const docDisplayName = getCleanDownloadFileName(message.media_name, 'Document');
+  const docBadgeLabel = getFileBadgeLabel(message.media_name);
+
+  // Suppress redundant caption under document card if Android stored the filename as encrypted text
+  const isRedundantDocCaption =
+    isDocumentMessage &&
+    Boolean(displayText) &&
+    displayText!.trim().toLowerCase() === docDisplayName.trim().toLowerCase();
+
+  const shouldRenderTextBody =
+    message.message_type !== 'location' &&
+    message.message_type !== 'contact' &&
+    !isRedundantDocCaption &&
+    (Boolean(displayText) || (rawTextIsEncrypted && !isDocumentMessage));
+
   const handleCopy = () => {
-    if (message.text) {
-      navigator.clipboard?.writeText(stripRichFormatting(message.text)).catch(() => {});
+    if (displayText) {
+      navigator.clipboard?.writeText(stripRichFormatting(displayText)).catch(() => {});
     }
   };
 
@@ -191,19 +303,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     }
   };
 
-  const replyPreviewText = stripRichFormatting(message.reply_to_text).trim();
-  const docDisplayName = getCleanDownloadFileName(message.media_name, 'Document');
-  const docBadgeLabel = getFileBadgeLabel(message.media_name);
+  const replyPreviewText =
+    resolvedReplyText && !isEncryptedTextEnvelope(resolvedReplyText)
+      ? stripRichFormatting(resolvedReplyText).trim()
+      : rawReplyIsEncrypted
+      ? 'Encrypted message'
+      : '';
 
   return (
     <div
       id={`msg-${message.id}`}
-      className={`group relative flex w-full ${isOwn ? 'justify-end' : 'justify-start'}`}
+      className={`group relative flex w-full min-w-0 ${isOwn ? 'justify-end' : 'justify-start'}`}
     >
       <div
-        className={`relative max-w-[82%] sm:max-w-[70%] lg:max-w-[60%] ${
+        className={`relative flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] lg:max-w-[65%] ${
           isOwn ? 'items-end' : 'items-start'
-        } flex flex-col`}
+        }`}
       >
         {/* Hover Action Toolbar */}
         {!message.deleted && (
@@ -248,7 +363,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             >
               <Forward className="h-3.5 w-3.5" />
             </button>
-            {message.text && (
+            {displayText && (
               <button
                 type="button"
                 onClick={handleCopy}
@@ -258,10 +373,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 <Copy className="h-3.5 w-3.5" />
               </button>
             )}
-            {isOwn && message.message_type === 'text' && (
+            {isOwn && message.message_type === 'text' && displayText && (
               <button
                 type="button"
-                onClick={() => onEdit(message)}
+                onClick={() => onEdit({ ...message, text: displayText })}
                 title="Edit"
                 className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
               >
@@ -306,7 +421,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
         {/* Main Message Bubble */}
         <div
-          className={`relative rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-[1.48] shadow-xs ${
+          className={`relative max-w-full min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-[1.48] shadow-xs ${
             isOwn
               ? 'rounded-br-sm border border-[#BCE8CC] bg-[#D9F7E4] text-[#0B2416] dark:border-transparent dark:bg-[#0B3D25] dark:text-[#ECF8F0]'
               : 'rounded-bl-sm border border-[#DCE6E0] bg-white text-[#0D2016] dark:border-[#1B2B22] dark:bg-[#131F19] dark:text-[#E6F1EA]'
@@ -314,7 +429,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         >
           {/* Sender Name (Groups & Verified Official Accounts) */}
           {showSenderHeader && (
-            <div className="mb-1 flex items-center gap-1 text-xs font-semibold text-[#0E7A3E] dark:text-[#4EE284]">
+            <div className="mb-1 flex min-w-0 items-center gap-1 text-xs font-semibold text-[#0E7A3E] dark:text-[#4EE284]">
               <span className="truncate">{resolvedSenderName}</span>
               {isSenderVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
             </div>
@@ -333,13 +448,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <button
               type="button"
               onClick={() => onJumpToMessage?.(message.reply_to_id!)}
-              className={`mb-2 block w-full rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+              className={`mb-2 block w-full min-w-0 overflow-hidden rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                 isOwn
                   ? 'bg-[#C4EED4]/85 hover:bg-[#B8E8CA] dark:bg-[#072918]/80 dark:hover:bg-[#072918]'
                   : 'bg-[#F2F6F4] hover:bg-[#E8F0EC] dark:bg-[#0C1510]/90 dark:hover:bg-[#0C1510]'
               }`}
             >
-              <div className="font-semibold text-[#0E7A3E] dark:text-[#25D366]">
+              <div className="truncate font-semibold text-[#0E7A3E] dark:text-[#25D366]">
                 {message.reply_to_sender || 'Replied message'}
               </div>
               <div className="mt-0.5 truncate text-[#385745] dark:text-[#9CB8A7]">
@@ -352,13 +467,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           {message.deleted ? (
             <p className="italic text-[#5B7566] dark:text-[#88A393]">This message was deleted</p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="min-w-0 max-w-full space-y-1.5">
               {showImagePreview && message.media_url && (
                 <DecryptedImage
                   messageId={message.id}
                   mediaUrl={message.media_url}
                   mediaName={message.media_name}
-                  caption={message.text}
+                  caption={displayText}
                   conversationId={message.conversation_id}
                   memberUids={memberUids}
                   convKind={convKind}
@@ -405,15 +520,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               )}
 
               {isDocumentMessage && (
-                <div className="space-y-1.5">
+                <div className="min-w-0 max-w-full space-y-1.5">
                   <div
-                    className={`flex min-w-[240px] max-w-[340px] items-center gap-3 rounded-xl p-2.5 ${
+                    className={`flex w-full min-w-0 max-w-[340px] flex-wrap items-center gap-2.5 rounded-xl p-2.5 sm:flex-nowrap ${
                       isOwn ? 'bg-[#C4EED4]/75 dark:bg-black/25' : 'bg-[#F2F6F4] dark:bg-black/25'
                     }`}
                   >
-                    <div className="relative flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-lg bg-[#E6F6EC] text-[#0E7A3E] dark:bg-[#1C3628] dark:text-[#25D366]">
-                      <FileText className="h-4.5 w-4.5" />
-                      <span className="mt-0.5 font-mono text-[8.5px] font-bold tracking-tight">
+                    <div className="relative flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-lg bg-[#E6F6EC] text-[#0E7A3E] dark:bg-[#1C3628] dark:text-[#25D366]">
+                      <FileText className="h-4 w-4" />
+                      <span className="mt-0.5 font-mono text-[8px] font-bold tracking-tight">
                         {docBadgeLabel}
                       </span>
                     </div>
@@ -429,7 +544,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                           {docBadgeLabel}
                         </span>
                         <span>·</span>
-                        <span>
+                        <span className="truncate">
                           {isLikelyEncryptedUrl(message.media_url)
                             ? 'Encrypted document'
                             : 'Document'}
@@ -487,8 +602,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   }`}
                 >
                   <MapPin className="h-5 w-5 shrink-0 text-[#118746] dark:text-[#25D366]" />
-                  <div className="text-sm text-[#0D2016] dark:text-[#D8EAE0]">
-                    {stripRichFormatting(message.text) || 'Shared location'}
+                  <div className="min-w-0 break-words text-sm text-[#0D2016] dark:text-[#D8EAE0]">
+                    {stripRichFormatting(displayText) || 'Shared location'}
                   </div>
                 </div>
               )}
@@ -500,19 +615,29 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   }`}
                 >
                   <UserRound className="h-5 w-5 shrink-0 text-[#118746] dark:text-[#25D366]" />
-                  <div className="text-sm text-[#0D2016] dark:text-[#D8EAE0]">
-                    {stripRichFormatting(message.text) || 'Shared contact'}
+                  <div className="min-w-0 break-words text-sm text-[#0D2016] dark:text-[#D8EAE0]">
+                    {stripRichFormatting(displayText) || 'Shared contact'}
                   </div>
                 </div>
               )}
 
-              {message.text &&
-                message.message_type !== 'location' &&
-                message.message_type !== 'contact' && (
-                  <div className="break-words">
-                    <RichText text={message.text} />
+              {shouldRenderTextBody && (
+                displayText ? (
+                  <div className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
+                    <RichText text={displayText} />
                   </div>
-                )}
+                ) : textEncryptedUnavailable ? (
+                  <div className="flex items-center gap-1.5 text-xs italic text-[#547060] dark:text-[#8DAA99]">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Encrypted message — open on phone to view</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-xs text-[#547060] dark:text-[#8DAA99]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Decrypting message…</span>
+                  </div>
+                )
+              )}
             </div>
           )}
 
