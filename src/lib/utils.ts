@@ -397,13 +397,176 @@ export function isTypingActive(conv: Conversation, myUid: string): boolean {
   return Date.now() - ts < 7000;
 }
 
+type MediaInspectable = Partial<
+  Pick<
+    Message,
+    | 'media_type'
+    | 'media_url'
+    | 'media_name'
+    | 'text'
+    | 'view_once'
+    | 'is_view_once'
+    | 'private_view'
+    | 'is_private_view'
+    | 'opened'
+    | 'is_opened'
+    | 'viewed'
+    | 'is_viewed'
+    | 'view_once_opened'
+    | 'private_view_opened'
+    | 'opened_by'
+    | 'viewed_by'
+    | 'opened_at'
+    | 'viewed_at'
+    | 'is_sticker'
+    | 'is_gif'
+  >
+> & {
+  message_type?: string | null;
+  sender_id?: string | null;
+};
+
+function cleanUrlExtension(value: string | null | undefined): string | null {
+  if (!value || typeof value !== 'string') return null;
+  const path = value.trim().split(/[?#]/)[0].toLowerCase();
+  const parts = path.split('.');
+  if (parts.length < 2) return null;
+  let ext = parts[parts.length - 1];
+  if (ext === 'enc' && parts.length >= 3) {
+    ext = parts[parts.length - 2];
+  }
+  return ext;
+}
+
+export function isPrivateViewMessage(msg: MediaInspectable | null | undefined): boolean {
+  if (!msg) return false;
+  const type = String(msg.message_type ?? '').trim().toLowerCase();
+  const mediaType = String(msg.media_type ?? '').trim().toLowerCase();
+  if (
+    type === 'private_view' ||
+    type === 'view_once' ||
+    type === 'private_photo' ||
+    type === 'private_video' ||
+    mediaType === 'private_view' ||
+    mediaType === 'view_once'
+  ) {
+    return true;
+  }
+  if (
+    Boolean(msg.private_view) ||
+    Boolean(msg.is_private_view) ||
+    Boolean(msg.view_once) ||
+    Boolean(msg.is_view_once)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isPrivateViewOpened(
+  msg: MediaInspectable | null | undefined,
+  myUserId?: string
+): boolean {
+  if (!msg) return false;
+  if (
+    Boolean(msg.opened) ||
+    Boolean(msg.is_opened) ||
+    Boolean(msg.viewed) ||
+    Boolean(msg.is_viewed) ||
+    Boolean(msg.private_view_opened) ||
+    Boolean(msg.view_once_opened) ||
+    Boolean(msg.opened_at) ||
+    Boolean(msg.viewed_at)
+  ) {
+    return true;
+  }
+  if (Array.isArray(msg.opened_by) && msg.opened_by.length > 0) {
+    if (!myUserId) return true;
+    // Sender sees "Opened" once any recipient opened it; recipient sees "Opened" once they opened it
+    if (msg.sender_id === myUserId) {
+      return msg.opened_by.some((uid) => uid !== myUserId);
+    }
+    return msg.opened_by.includes(myUserId);
+  }
+  if (Array.isArray(msg.viewed_by) && msg.viewed_by.length > 0) {
+    if (!myUserId) return true;
+    if (msg.sender_id === myUserId) {
+      return msg.viewed_by.some((uid) => uid !== myUserId);
+    }
+    return msg.viewed_by.includes(myUserId);
+  }
+  return false;
+}
+
+export function isStickerMessage(msg: MediaInspectable | null | undefined): boolean {
+  if (!msg || isPrivateViewMessage(msg)) return false;
+  if (msg.is_sticker) return true;
+  const type = String(msg.message_type ?? '').trim().toLowerCase();
+  const mediaType = String(msg.media_type ?? '').trim().toLowerCase();
+  if (type === 'sticker' || mediaType === 'sticker') return true;
+  const url = String(msg.media_url ?? '').toLowerCase();
+  const name = String(msg.media_name ?? '').toLowerCase();
+  if (url.includes('/stickers/') || name.startsWith('sticker_') || name.includes('sticker.webp')) {
+    return true;
+  }
+  return false;
+}
+
+export function isGifMessage(msg: MediaInspectable | null | undefined): boolean {
+  if (!msg || isPrivateViewMessage(msg) || isStickerMessage(msg)) return false;
+  if (msg.is_gif) return true;
+  const type = String(msg.message_type ?? '').trim().toLowerCase();
+  const mediaType = String(msg.media_type ?? '').trim().toLowerCase();
+  if (type === 'gif' || mediaType === 'gif' || mediaType === 'image/gif') return true;
+  if (cleanUrlExtension(msg.media_name) === 'gif' || cleanUrlExtension(msg.media_url) === 'gif') {
+    return true;
+  }
+  const url = String(msg.media_url ?? '').toLowerCase();
+  if (
+    url.includes('/gifs/') ||
+    url.includes('tenor.com') ||
+    url.includes('giphy.com') ||
+    url.includes('klipy.com')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isGifVideoSource(
+  mediaUrl: string | null | undefined,
+  mediaName?: string | null
+): boolean {
+  const nameExt = cleanUrlExtension(mediaName);
+  const urlExt = cleanUrlExtension(mediaUrl);
+  return (
+    nameExt === 'mp4' ||
+    nameExt === 'webm' ||
+    urlExt === 'mp4' ||
+    urlExt === 'webm'
+  );
+}
+
 const RAW_E2EE_PREVIEW_REGEX = /^e2ee:v\d+:[A-Za-z0-9+/=_-]+(?::[A-Za-z0-9+/=_-]+)?$/;
 
 export function getLastMessagePreview(conv: Conversation): string {
+  const lastType = String(conv.last_message_type ?? '').trim().toLowerCase();
+  if (lastType === 'private_view' || lastType === 'view_once' || lastType === 'private_photo' || lastType === 'private_video') {
+    const raw = (conv.last_message_text ?? '').trim().toLowerCase();
+    if (raw === 'opened' || raw === 'viewed') return 'Opened';
+    return '🔒 Private View';
+  }
+  if (lastType === 'sticker') {
+    return 'Sticker';
+  }
+  if (lastType === 'gif') {
+    return 'GIF';
+  }
+
   if (conv.last_message_text) {
     const trimmed = conv.last_message_text.trim();
     if (RAW_E2EE_PREVIEW_REGEX.test(trimmed)) {
-      switch (conv.last_message_type) {
+      switch (lastType) {
         case 'image':
           return '📷 Photo';
         case 'video':
@@ -422,7 +585,7 @@ export function getLastMessagePreview(conv: Conversation): string {
     const stripped = stripRichFormatting(trimmed).trim();
     if (stripped) return stripped;
   }
-  switch (conv.last_message_type) {
+  switch (lastType) {
     case 'image':
       return '📷 Photo';
     case 'video':

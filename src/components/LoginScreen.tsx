@@ -255,8 +255,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   Log into UChat Web
                 </h1>
                 <p className="mt-2.5 max-w-md text-sm leading-relaxed text-[#526E5E] dark:text-[#92AC9C]">
-                  Sync your chats, channels, voice messages, and WebRTC calls with your Android
-                  device in real time.
+                  Sync your chats, channels, and voice messages with your Android device in real
+                  time.
                 </p>
 
                 <ol className="mt-8 space-y-4 text-sm text-[#294334] dark:text-[#D6E5DC]">

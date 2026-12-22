@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Lock } from 'lucide-react';
 import type {
-  CallRecord,
   Channel,
   ChannelPost,
   ChatPref,
@@ -21,7 +20,11 @@ import {
   generateUuid,
   getConversationDisplayName,
   getPeerUid,
+  isGifMessage,
   isOfficialRestrictedAccount,
+  isPrivateViewMessage,
+  isPrivateViewOpened,
+  isStickerMessage,
   toggleReactionMap,
 } from '../lib/utils';
 import { stripRichFormatting } from '../lib/richText';
@@ -34,12 +37,10 @@ import {
   isEncryptedTextEnvelope,
   primeDecryptedMediaCache,
 } from '../lib/e2eeMedia';
-import { useWebRTC } from '../hooks/useWebRTC';
 import type { ThemeMode } from '../hooks/useTheme';
 import { Sidebar } from './Sidebar';
 import { ChatPane } from './ChatPane';
 import { ChannelPane } from './ChannelPane';
-import { CallOverlay } from './CallOverlay';
 import { UChatLogo } from './UChatLogo';
 import {
   CreateChannelModal,
@@ -127,7 +128,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [channelPostsById, setChannelPostsById] = useState<Record<string, ChannelPost[]>>({});
   const [loadingChannelPosts, setLoadingChannelPosts] = useState(false);
 
-  const [calls, setCalls] = useState<CallRecord[]>([]);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [historySyncBanner, setHistorySyncBanner] = useState<{
     active: boolean;
@@ -304,24 +304,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     },
     [myUid]
   );
-
-  const refreshCalls = useCallback(async () => {
-    try {
-      const remoteCalls = await api.fetchCalls(myUid);
-      const validIds = new Set(remoteCalls.map((c) => c.id));
-      await Promise.all([
-        localDb.putCalls(remoteCalls),
-        localDb.pruneCallsNotIn(myUid, validIds),
-      ]);
-      setCalls(remoteCalls);
-      const peerIds = remoteCalls.flatMap((c) => [c.caller_id, c.callee_id]);
-      ensureProfilesLoaded(peerIds, true);
-    } catch {
-      // keep cached calls
-    }
-  }, [ensureProfilesLoaded, myUid]);
-
-  const webrtc = useWebRTC(myUid, refreshCalls);
 
   const refreshConversationsAndPrefs = useCallback(async (): Promise<Conversation[]> => {
     try {
@@ -714,31 +696,41 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         : senderProfile?.display_name || msg.sender_name || 'New UChat message';
 
       void (async () => {
-        let resolvedMsgText = msg.text;
-        if (isEncryptedTextEnvelope(msg.text)) {
-          const dec = await decryptTextEnvelope(msg.text, {
-            conversationId: msg.conversation_id,
-            memberUids: conv?.member_uids || [],
-            convKind: conv?.kind,
-            syncedKeyB64: e2eeKeysRef.current[msg.conversation_id] ?? null,
-          });
-          resolvedMsgText = !dec.failed ? dec.text : '';
-        }
+        const isPrivate = isPrivateViewMessage(msg);
+        let body = '';
+        if (isPrivate) {
+          body = isPrivateViewOpened(msg, myUid) ? 'Opened' : '🔒 Private View';
+        } else if (isStickerMessage(msg)) {
+          body = 'Sticker';
+        } else if (isGifMessage(msg)) {
+          body = 'GIF';
+        } else {
+          let resolvedMsgText = msg.text;
+          if (isEncryptedTextEnvelope(msg.text)) {
+            const dec = await decryptTextEnvelope(msg.text, {
+              conversationId: msg.conversation_id,
+              memberUids: conv?.member_uids || [],
+              convKind: conv?.kind,
+              syncedKeyB64: e2eeKeysRef.current[msg.conversation_id] ?? null,
+            });
+            resolvedMsgText = !dec.failed ? dec.text : '';
+          }
 
-        const strippedText = stripRichFormatting(resolvedMsgText).trim();
-        const body =
-          strippedText ||
-          (msg.message_type === 'image'
-            ? '📷 Photo'
-            : msg.message_type === 'document' || msg.message_type === 'file'
-            ? '📄 Document'
-            : msg.message_type === 'voice'
-            ? 'Voice message'
-            : isEncryptedTextEnvelope(msg.text)
-            ? '🔒 Encrypted message'
-            : msg.message_type
-            ? `Sent a ${msg.message_type}`
-            : 'New message');
+          const strippedText = stripRichFormatting(resolvedMsgText).trim();
+          body =
+            strippedText ||
+            (msg.message_type === 'image'
+              ? '📷 Photo'
+              : msg.message_type === 'document' || msg.message_type === 'file'
+              ? '📄 Document'
+              : msg.message_type === 'voice'
+              ? 'Voice message'
+              : isEncryptedTextEnvelope(msg.text)
+              ? '🔒 Encrypted message'
+              : msg.message_type
+              ? `Sent a ${msg.message_type}`
+              : 'New message');
+        }
 
         try {
           const notif = new Notification(title, {
@@ -1068,7 +1060,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         cachedPrefs,
         cachedProfiles,
         cachedChannels,
-        cachedCalls,
         cachedAllMsgs,
         cachedE2eeKeys,
       ] = await Promise.all([
@@ -1076,7 +1067,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         localDb.getChatPrefs(myUid),
         localDb.getProfiles(),
         localDb.getChannels(),
-        localDb.getCallsForUser(myUid),
         localDb.getAllMessages(),
         localDb.getE2eeKeys(),
       ]);
@@ -1093,7 +1083,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       if (Object.keys(cachedPrefs).length) setChatPrefsById(cachedPrefs);
       if (Object.keys(cachedProfiles).length) setProfilesById(cachedProfiles);
       if (cachedChannels.length) setChannels(cachedChannels);
-      if (cachedCalls.length) setCalls(cachedCalls);
 
       if (cachedAllMsgs.length) {
         const seededIncoming: Record<string, Record<string, IncomingMessageSummary>> = {};
@@ -1123,7 +1112,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       const [loadedConvs] = await Promise.all([
         refreshConversationsAndPrefs(),
         refreshChannels(),
-        refreshCalls(),
         pullHistorySyncBatches(),
       ]);
 
@@ -1136,7 +1124,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         );
         await syncIncomingUnreadMessages(convIds, false);
       }
-      webrtc.syncCallsNow();
     }
 
     hydrate();
@@ -1376,10 +1363,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       if (t === 'history_sync_batches' || t === 'all') {
         void pullHistorySyncBatches();
       }
-
-      if (t === 'calls') {
-        void refreshCalls();
-      }
     });
 
     const syncNowOnWake = () => {
@@ -1442,11 +1425,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     myUid,
     notifyNewMessage,
     pullHistorySyncBatches,
-    refreshCalls,
     refreshChannels,
     refreshConversationsAndPrefs,
     syncIncomingUnreadMessages,
-    webrtc.syncCallsNow,
   ]);
 
   // Re-decrypt any loaded conversations/messages if phone-synced E2EE keys arrive later
@@ -1703,9 +1684,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         waveform: payload.waveform ?? null,
         reply_to_id: payload.replyTo?.id ?? null,
         reply_to_text: payload.replyTo
-          ? stripRichFormatting(payload.replyTo.text).trim() ||
-            payload.replyTo.media_name ||
-            payload.replyTo.message_type
+          ? isPrivateViewMessage(payload.replyTo)
+            ? isPrivateViewOpened(payload.replyTo, myUid)
+              ? 'Opened'
+              : 'Private View'
+            : isStickerMessage(payload.replyTo)
+            ? 'Sticker'
+            : isGifMessage(payload.replyTo)
+            ? 'GIF'
+            : stripRichFormatting(payload.replyTo.text).trim() ||
+              payload.replyTo.media_name ||
+              payload.replyTo.message_type
           : null,
         reply_to_sender: payload.replyTo?.sender_name ?? null,
         forwarded: Boolean(payload.forwarded),
@@ -2279,14 +2268,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             setActiveTab('channels');
           }}
           onToggleFollowChannel={handleToggleFollowChannel}
-          calls={calls}
-          onStartCall={(peerId, callType) => {
-            const peerProfile = profilesRef.current[peerId];
-            if (isOfficialRestrictedAccount(peerProfile, peerId, peerProfile?.display_name)) {
-              return;
-            }
-            webrtc.startCall(peerId, callType);
-          }}
           onOpenNewChat={() => setShowNewChat(true)}
           onOpenCreateChannel={() => setShowCreateChannel(true)}
           onOpenSettings={() => setShowSettings(true)}
@@ -2337,7 +2318,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             onTypingActivity={handleTypingActivity}
             onTogglePref={handleTogglePref}
             onDeleteConversation={() => handleDeleteConversation(selectedConversation.id)}
-            onStartCall={(peerId, callType) => webrtc.startCall(peerId, callType)}
           />
         ) : (
           /* Desktop Idle Workspace State */
@@ -2346,7 +2326,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <h2 className="mt-5 text-2xl font-bold tracking-tight text-[#0D2016] dark:text-white">UChat Web</h2>
             <p className="mt-2 max-w-md text-sm leading-relaxed text-[#4E6B5A] dark:text-[#8AA796]">
               Select a conversation from the sidebar or start a new chat by searching any
-              @username. Messages, media, and calls stay synced with your UChat Android app.
+              @username. Messages, media, and channels stay synced with your UChat Android app.
             </p>
             <button
               type="button"
@@ -2389,6 +2369,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           profilesById={profilesById}
           onClose={() => setForwardingMsg(null)}
           onForwardTo={async (targetConv, msg) => {
+            if (isPrivateViewMessage(msg)) return;
             await sendMessageRecord(targetConv, {
               message_type: msg.message_type,
               text: msg.text,
@@ -2413,18 +2394,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           onClose={() => setShowSettings(false)}
           onUpdateProfile={handleUpdateProfile}
           onSignOut={handleSignOut}
-        />
-      )}
-
-      {/* WebRTC Audio/Video Call Overlay */}
-      {webrtc.activeCall && (
-        <CallOverlay
-          activeCall={webrtc.activeCall}
-          peerProfile={profilesById[webrtc.activeCall.peerId]}
-          onAccept={webrtc.acceptIncomingCall}
-          onEndOrDecline={webrtc.endOrDeclineCall}
-          onToggleMute={webrtc.toggleMute}
-          onToggleCamera={webrtc.toggleCamera}
         />
       )}
     </div>

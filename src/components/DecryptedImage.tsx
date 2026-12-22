@@ -17,6 +17,7 @@ interface DecryptedImageProps {
   convKind?: string;
   syncedKeyB64?: string | null;
   compact?: boolean;
+  variant?: 'photo' | 'gif' | 'sticker';
   onOpenImage?: (resolvedUrl: string, caption?: string | null, fileName?: string) => void;
 }
 
@@ -30,8 +31,11 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
   convKind,
   syncedKeyB64,
   compact = false,
+  variant = 'photo',
   onOpenImage,
 }) => {
+  const fallbackMime =
+    variant === 'gif' ? 'image/gif' : variant === 'sticker' ? 'image/webp' : 'image/jpeg';
   const isInlineData = isSafeImageDataUrl(mediaUrl);
   const initialCached = !isInlineData
     ? getCachedMediaEntry({
@@ -42,7 +46,7 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
         memberUids,
         convKind,
         syncedKeyB64,
-        fallbackMime: 'image/jpeg',
+        fallbackMime,
       })
     : null;
 
@@ -71,7 +75,7 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
       memberUids,
       convKind,
       syncedKeyB64,
-      fallbackMime: 'image/jpeg',
+      fallbackMime,
     });
 
     if (cached) {
@@ -89,7 +93,7 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
       memberUids,
       convKind,
       syncedKeyB64,
-      fallbackMime: 'image/jpeg',
+      fallbackMime,
     }).then((res) => {
       if (cancelled) return;
       if (res.status === 'ready' && res.url) {
@@ -108,7 +112,13 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messageId, mediaUrl, mediaName, conversationId, memberUidsKey, convKind, syncedKeyB64, isInlineData]);
 
-  const cleanFileName = getCleanDownloadFileName(mediaName, 'uchat-image.jpg');
+  const defaultFileName =
+    variant === 'gif'
+      ? 'uchat-gif.gif'
+      : variant === 'sticker'
+      ? 'uchat-sticker.webp'
+      : 'uchat-image.jpg';
+  const cleanFileName = getCleanDownloadFileName(mediaName, defaultFileName);
 
   if (status === 'loading') {
     if (compact) {
@@ -118,10 +128,17 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
         </div>
       );
     }
+    if (variant === 'sticker') {
+      return (
+        <div className="flex h-36 w-36 items-center justify-center rounded-2xl bg-black/5 text-xs text-[#4E6B5A] dark:bg-white/5 dark:text-[#8DAA99]">
+          <Loader2 className="h-5 w-5 animate-spin text-[#118746] dark:text-[#25D366]" />
+        </div>
+      );
+    }
     return (
       <div className="flex h-44 w-60 items-center justify-center gap-2 rounded-xl bg-black/5 text-xs text-[#4E6B5A] dark:bg-black/25 dark:text-[#8DAA99]">
         <Loader2 className="h-4 w-4 animate-spin text-[#118746] dark:text-[#25D366]" />
-        <span>Decrypting photo…</span>
+        <span>{variant === 'gif' ? 'Loading GIF…' : 'Decrypting photo…'}</span>
       </div>
     );
   }
@@ -171,15 +188,31 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
       <button
         type="button"
         onClick={() => onOpenImage?.(resolvedUrl, caption, cleanFileName)}
-        className="h-full w-full overflow-hidden"
+        className="relative h-full w-full overflow-hidden"
       >
         <img
           src={resolvedUrl}
           alt={cleanFileName}
           referrerPolicy="no-referrer"
-          className="h-full w-full object-cover"
+          className={`h-full w-full ${variant === 'sticker' ? 'object-contain' : 'object-cover'}`}
         />
+        {variant === 'gif' && (
+          <span className="pointer-events-none absolute top-1 left-1 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-white">
+            GIF
+          </span>
+        )}
       </button>
+    );
+  }
+
+  if (variant === 'sticker') {
+    return (
+      <img
+        src={resolvedUrl}
+        alt={cleanFileName}
+        referrerPolicy="no-referrer"
+        className="h-36 w-36 max-w-[180px] object-contain drop-shadow-xs sm:h-44 sm:w-44"
+      />
     );
   }
 
@@ -187,7 +220,7 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
     <button
       type="button"
       onClick={() => onOpenImage?.(resolvedUrl, caption, cleanFileName)}
-      className="block overflow-hidden rounded-xl"
+      className="relative block overflow-hidden rounded-xl"
     >
       <img
         src={resolvedUrl}
@@ -195,6 +228,11 @@ export const DecryptedImage: React.FC<DecryptedImageProps> = ({
         referrerPolicy="no-referrer"
         className="max-h-80 w-full rounded-xl object-cover transition-transform duration-200 hover:scale-[1.01]"
       />
+      {variant === 'gif' && (
+        <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider text-white backdrop-blur-xs">
+          GIF
+        </span>
+      )}
     </button>
   );
 };

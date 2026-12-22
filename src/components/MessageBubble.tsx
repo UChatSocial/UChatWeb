@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  EyeOff,
   FileText,
   Forward,
   Loader2,
@@ -13,6 +14,7 @@ import {
   MapPin,
   Pencil,
   Reply,
+  ShieldAlert,
   SmilePlus,
   Star,
   Trash2,
@@ -21,9 +23,14 @@ import {
 import type { Message, Profile } from '../types/uchat';
 import {
   formatMessageTime,
+  isGifMessage,
+  isGifVideoSource,
+  isPrivateViewMessage,
+  isPrivateViewOpened,
   isSafeImageDataUrl,
   isSafeMediaUrl,
   isServiceAccount,
+  isStickerMessage,
   isVerifiedAccount,
   normalizeReactions,
 } from '../lib/utils';
@@ -210,18 +217,26 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [message.reply_to_text, message.conversation_id, rawReplyIsEncrypted, memberUidsKey, convKind, syncedE2eeKey]);
 
+  const isPrivateView = isPrivateViewMessage(message);
+  const privateViewOpened = isPrivateView && isPrivateViewOpened(message, myUserId);
+  const isSticker = !isPrivateView && isStickerMessage(message);
+  const isGif = !isPrivateView && !isSticker && isGifMessage(message);
+  const isVideoGif = isGif && isGifVideoSource(message.media_url, message.media_name);
+  const needsVideoResolve =
+    !isPrivateView &&
+    isSafeMediaUrl(message.media_url) &&
+    (message.message_type === 'video' || isVideoGif);
+
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(
-    message.message_type === 'video' &&
-      isSafeMediaUrl(message.media_url) &&
-      !isLikelyEncryptedUrl(message.media_url)
+    needsVideoResolve && !isLikelyEncryptedUrl(message.media_url)
       ? message.media_url
       : null
   );
   const [videoLocked, setVideoLocked] = useState(false);
 
-  // Decrypt `.enc` incoming videos if present
+  // Decrypt `.enc` incoming videos / video-encoded GIFs if present
   useEffect(() => {
-    if (message.message_type !== 'video' || !isSafeMediaUrl(message.media_url)) {
+    if (!needsVideoResolve || !message.media_url) {
       return;
     }
     if (!isLikelyEncryptedUrl(message.media_url)) {
@@ -254,7 +269,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [message.id, message.message_type, message.media_url, message.media_name, message.conversation_id, memberUidsKey, convKind, syncedE2eeKey]);
+  }, [message.id, message.message_type, message.media_url, message.media_name, message.conversation_id, memberUidsKey, convKind, syncedE2eeKey, needsVideoResolve]);
 
   const isStarred = Array.isArray(message.starred_by) && message.starred_by.includes(myUserId);
   const reactions = normalizeReactions(message.reactions);
@@ -263,8 +278,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const otherRead = (message.read_by || []).some((uid) => uid !== myUserId);
   const hasInlineDataImage = isSafeImageDataUrl(message.media_url);
   const showImagePreview =
-    hasInlineDataImage || (message.message_type === 'image' && isSafeMediaUrl(message.media_url));
+    !isPrivateView &&
+    !isSticker &&
+    !isVideoGif &&
+    (hasInlineDataImage ||
+      ((message.message_type === 'image' || isGif) && isSafeMediaUrl(message.media_url)));
   const isDocumentMessage =
+    !isPrivateView &&
+    !isSticker &&
+    !isGif &&
     !hasInlineDataImage &&
     (message.message_type === 'document' || message.message_type === 'file');
 
@@ -277,7 +299,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const showSenderHeader = !isOwn && Boolean(resolvedSenderName) && (isGroup || isSenderVerified);
 
   const displayText =
-    resolvedText && !isEncryptedTextEnvelope(resolvedText) ? resolvedText : null;
+    !isPrivateView && resolvedText && !isEncryptedTextEnvelope(resolvedText) ? resolvedText : null;
 
   const docDisplayName = getCleanDownloadFileName(message.media_name, 'Document');
   const docBadgeLabel = getFileBadgeLabel(message.media_name);
@@ -288,7 +310,19 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     Boolean(displayText) &&
     displayText!.trim().toLowerCase() === docDisplayName.trim().toLowerCase();
 
+  // Suppress redundant "sticker"/"gif" placeholder text from Android
+  const isRedundantMediaLabel =
+    (isSticker &&
+      Boolean(displayText) &&
+      ['sticker', '[sticker]'].includes(displayText!.trim().toLowerCase())) ||
+    (isGif &&
+      Boolean(displayText) &&
+      ['gif', '[gif]'].includes(displayText!.trim().toLowerCase()));
+
   const shouldRenderTextBody =
+    !isPrivateView &&
+    !isSticker &&
+    !isRedundantMediaLabel &&
     message.message_type !== 'location' &&
     message.message_type !== 'contact' &&
     !isRedundantDocCaption &&
@@ -395,18 +429,20 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             >
               <Star className={`h-3.5 w-3.5 ${isStarred ? 'fill-current' : ''}`} />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onForward(message);
-                setActionsOpen(false);
-              }}
-              title="Forward"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
-            >
-              <Forward className="h-3.5 w-3.5" />
-            </button>
-            {displayText && (
+            {!isPrivateView && (
+              <button
+                type="button"
+                onClick={() => {
+                  onForward(message);
+                  setActionsOpen(false);
+                }}
+                title="Forward"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[#547060] hover:bg-[#EAF4EE] hover:text-[#0D2016] dark:text-[#9AB5A4] dark:hover:bg-[#192D22] dark:hover:text-white"
+              >
+                <Forward className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!isPrivateView && displayText && (
               <button
                 type="button"
                 onClick={() => {
@@ -419,7 +455,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 <Copy className="h-3.5 w-3.5" />
               </button>
             )}
-            {isOwn && message.message_type === 'text' && displayText && (
+            {isOwn && !isPrivateView && message.message_type === 'text' && displayText && (
               <button
                 type="button"
                 onClick={() => {
@@ -507,22 +543,32 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             cancelBubbleLongPress();
             setActionsOpen((v) => !v);
           }}
-          className={`relative max-w-full min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-[1.48] shadow-xs ${
-            isOwn
-              ? 'rounded-br-sm border border-[#BCE8CC] bg-[#D9F7E4] text-[#0B2416] dark:border-transparent dark:bg-[#0B3D25] dark:text-[#ECF8F0]'
-              : 'rounded-bl-sm border border-[#DCE6E0] bg-white text-[#0D2016] dark:border-[#1B2B22] dark:bg-[#131F19] dark:text-[#E6F1EA]'
+          className={`relative max-w-full min-w-0 overflow-hidden ${
+            isSticker && !message.deleted
+              ? 'bg-transparent p-1 shadow-none'
+              : `rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-[1.48] shadow-xs ${
+                  isOwn
+                    ? 'rounded-br-sm border border-[#BCE8CC] bg-[#D9F7E4] text-[#0B2416] dark:border-transparent dark:bg-[#0B3D25] dark:text-[#ECF8F0]'
+                    : 'rounded-bl-sm border border-[#DCE6E0] bg-white text-[#0D2016] dark:border-[#1B2B22] dark:bg-[#131F19] dark:text-[#E6F1EA]'
+                }`
           } ${message._failed ? 'ring-1 ring-red-500/60' : ''}`}
         >
           {/* Sender Name (Groups & Verified Official Accounts) */}
           {showSenderHeader && (
-            <div className="mb-1 flex min-w-0 items-center gap-1 text-xs font-semibold text-[#0E7A3E] dark:text-[#4EE284]">
+            <div
+              className={`mb-1 flex min-w-0 items-center gap-1 text-xs font-semibold text-[#0E7A3E] dark:text-[#4EE284] ${
+                isSticker && !message.deleted
+                  ? 'w-fit rounded-full bg-white/90 px-2.5 py-0.5 shadow-2xs dark:bg-[#131F19]/90'
+                  : ''
+              }`}
+            >
               <span className="truncate">{resolvedSenderName}</span>
               {isSenderVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
             </div>
           )}
 
           {/* Forwarded Tag */}
-          {message.forwarded && !message.deleted && (
+          {message.forwarded && !message.deleted && !isPrivateView && (
             <div className="mb-1 flex items-center gap-1 text-[11px] italic text-[#4D6B59] dark:text-[#95B5A2]">
               <Forward className="h-3 w-3" />
               <span>Forwarded</span>
@@ -552,6 +598,62 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           {/* Content Body */}
           {message.deleted ? (
             <p className="italic text-[#5B7566] dark:text-[#88A393]">This message was deleted</p>
+          ) : isPrivateView ? (
+            <div
+              className={`flex min-w-[210px] max-w-[290px] items-center gap-3 rounded-xl px-3 py-2.5 ${
+                privateViewOpened
+                  ? isOwn
+                    ? 'bg-[#C6EED6]/65 dark:bg-black/20'
+                    : 'bg-[#F2F6F4] dark:bg-black/25'
+                  : isOwn
+                  ? 'bg-[#BCE9CD]/75 dark:bg-[#072918]/75'
+                  : 'bg-[#ECF7F0] dark:bg-[#0E2418]'
+              }`}
+            >
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-dashed ${
+                  privateViewOpened
+                    ? 'border-[#8AA494] text-[#5B7566] dark:border-[#496354] dark:text-[#88A393]'
+                    : 'border-[#118746] text-[#118746] dark:border-[#25D366] dark:text-[#25D366]'
+                }`}
+              >
+                {privateViewOpened ? (
+                  <EyeOff className="h-4 w-4" />
+                ) : (
+                  <span className="font-mono text-xs font-bold leading-none">1</span>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`text-sm font-semibold leading-snug ${
+                    privateViewOpened
+                      ? 'italic text-[#4D6858] dark:text-[#8DAA99]'
+                      : 'text-[#0B2416] dark:text-[#ECF8F0]'
+                  }`}
+                >
+                  {privateViewOpened ? 'Opened' : 'Open Private View on UChat App'}
+                </div>
+                {!privateViewOpened && (
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#3F634E] dark:text-[#8DB39D]">
+                    <ShieldAlert className="h-3 w-3 shrink-0" />
+                    <span className="truncate">Protected from screenshots</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : isSticker && message.media_url ? (
+            <div className="flex flex-col items-end">
+              <DecryptedImage
+                messageId={message.id}
+                mediaUrl={message.media_url}
+                mediaName={message.media_name}
+                conversationId={message.conversation_id}
+                memberUids={memberUids}
+                convKind={convKind}
+                syncedKeyB64={syncedE2eeKey}
+                variant="sticker"
+              />
+            </div>
           ) : (
             <div className="min-w-0 max-w-full space-y-1.5">
               {showImagePreview && message.media_url && (
@@ -564,11 +666,40 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   memberUids={memberUids}
                   convKind={convKind}
                   syncedKeyB64={syncedE2eeKey}
+                  variant={isGif ? 'gif' : 'photo'}
                   onOpenImage={onOpenImage}
                 />
               )}
 
-              {!hasInlineDataImage && message.message_type === 'video' && isSafeMediaUrl(message.media_url) && (
+              {!hasInlineDataImage && isVideoGif && isSafeMediaUrl(message.media_url) && (
+                videoLocked ? (
+                  <div className="flex max-w-[280px] items-center gap-2.5 rounded-xl border border-[#CBE0D3] bg-[#EEF6F1] px-3.5 py-3 text-xs text-[#3C5B49] dark:border-[#21372B] dark:bg-black/25 dark:text-[#98B7A5]">
+                    <Lock className="h-4 w-4 shrink-0 text-[#118746] dark:text-[#25D366]" />
+                    <span>Encrypted GIF — open on phone or re-link device to view</span>
+                  </div>
+                ) : resolvedVideoUrl ? (
+                  <div className="relative overflow-hidden rounded-xl">
+                    <video
+                      src={resolvedVideoUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="max-h-72 w-full rounded-xl bg-black/5 object-cover"
+                    />
+                    <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider text-white backdrop-blur-xs">
+                      GIF
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex h-36 w-56 items-center justify-center gap-2 rounded-xl bg-black/5 text-xs text-[#4E6B5A] dark:bg-black/25 dark:text-[#8DAA99]">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#118746] dark:text-[#25D366]" />
+                    <span>Loading GIF…</span>
+                  </div>
+                )
+              )}
+
+              {!hasInlineDataImage && !isVideoGif && message.message_type === 'video' && isSafeMediaUrl(message.media_url) && (
                 videoLocked ? (
                   <div className="flex max-w-[280px] items-center gap-2.5 rounded-xl border border-[#CBE0D3] bg-[#EEF6F1] px-3.5 py-3 text-xs text-[#3C5B49] dark:border-[#21372B] dark:bg-black/25 dark:text-[#98B7A5]">
                     <Lock className="h-4 w-4 shrink-0 text-[#118746] dark:text-[#25D366]" />
@@ -730,7 +861,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           {/* Footer Timestamp, Star, Edited & Delivery/Read Ticks */}
           <div
             className={`mt-1 flex items-center justify-end gap-1.5 text-[11px] ${
-              isOwn
+              isSticker && !message.deleted
+                ? 'ml-auto w-fit rounded-full bg-white/90 px-2 py-0.5 text-[#3B5B48] shadow-2xs dark:bg-[#131F19]/90 dark:text-[#9FC0AC]'
+                : isOwn
                 ? 'text-[#2F6346] dark:text-[#90B39E]'
                 : 'text-[#5B7566] dark:text-[#90B39E]'
             }`}

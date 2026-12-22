@@ -11,8 +11,6 @@ const WATCHED_TABLES = [
   'conversations',
   'chat_prefs',
   'profiles',
-  'calls',
-  'call_ice_candidates',
   'channels',
   'channel_posts',
   'followed_channels',
@@ -248,7 +246,7 @@ class UChatRealtimeClient {
 
   /**
    * Broadcasts `table_changed` on `realtime:uchat-sync` after writes so UChat Android
-   * receives messages, typing updates, and WebRTC call signals instantly.
+   * receives messages and typing updates instantly.
    */
   public broadcastTableChanged(table: string, extra: Record<string, unknown> = {}): void {
     const payload = {

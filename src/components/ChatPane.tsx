@@ -13,18 +13,15 @@ import {
   Loader2,
   Lock,
   Mic,
-  Phone,
   Pin,
   Search,
   Send,
   Smile,
   Star,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 import type {
-  CallType,
   ChatPref,
   Conversation,
   Message,
@@ -39,10 +36,14 @@ import {
   getPeerUid,
   isAdminAccount,
   isAffiliateAccount,
+  isGifMessage,
   isOfficialRestrictedAccount,
+  isPrivateViewMessage,
+  isPrivateViewOpened,
   isSafeImageDataUrl,
   isSafeMediaUrl,
   isServiceAccount,
+  isStickerMessage,
   isTypingActive,
   isVerifiedAccount,
 } from '../lib/utils';
@@ -132,7 +133,6 @@ interface ChatPaneProps {
   onTypingActivity: () => void;
   onTogglePref: (field: 'pinned' | 'muted' | 'archived') => void;
   onDeleteConversation?: () => void;
-  onStartCall: (peerId: string, callType: CallType) => void;
 }
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
@@ -154,7 +154,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onTypingActivity,
   onTogglePref,
   onDeleteConversation,
-  onStartCall,
 }) => {
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -291,8 +290,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       messages.filter(
         (m) =>
           !m.deleted &&
+          !isPrivateViewMessage(m) &&
+          !isStickerMessage(m) &&
           (isSafeImageDataUrl(m.media_url) ||
-            ((m.message_type === 'image' || m.message_type === 'video') &&
+            ((m.message_type === 'image' || m.message_type === 'video' || isGifMessage(m)) &&
               isSafeMediaUrl(m.media_url)))
       ),
     [messages]
@@ -473,27 +474,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {conversation.kind === 'direct' && peerUid && peerUid !== myUserId && !isOfficialChat && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onStartCall(peerUid, 'audio')}
-                  title="Audio call"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#4E6B5A] transition-colors hover:bg-[#E9F5EE] hover:text-[#0E7A3E] dark:text-[#9AB5A4] dark:hover:bg-[#16271E] dark:hover:text-[#25D366]"
-                >
-                  <Phone className="h-4.5 w-4.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onStartCall(peerUid, 'video')}
-                  title="Video call"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[#4E6B5A] transition-colors hover:bg-[#E9F5EE] hover:text-[#0E7A3E] dark:text-[#9AB5A4] dark:hover:bg-[#16271E] dark:hover:text-[#25D366]"
-                >
-                  <Video className="h-4.5 w-4.5" />
-                </button>
-              </>
-            )}
-
             <button
               type="button"
               onClick={() => {
@@ -752,6 +732,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     <div className="mt-0.5 truncate text-xs text-[#4E6B5A] dark:text-[#9BB7A6]">
                       {editingMsg
                         ? stripRichFormatting(editingMsg.text)
+                        : replyTo && isPrivateViewMessage(replyTo)
+                        ? isPrivateViewOpened(replyTo, myUserId)
+                          ? 'Opened'
+                          : 'Private View'
+                        : replyTo && isStickerMessage(replyTo)
+                        ? 'Sticker'
+                        : replyTo && isGifMessage(replyTo)
+                        ? 'GIF'
                         : replyTo?.text && !isEncryptedTextEnvelope(replyTo.text)
                         ? stripRichFormatting(replyTo.text)
                         : replyTo?.media_name ||
@@ -1143,12 +1131,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 Shared media · {sharedMedia.length}
               </div>
               {sharedMedia.length === 0 ? (
-                <p className="text-xs text-[#64806F] dark:text-[#607C6B]">No photos or videos shared yet.</p>
+                <p className="text-xs text-[#64806F] dark:text-[#607C6B]">No photos or GIFs shared yet.</p>
               ) : (
                 <div className="grid grid-cols-3 gap-1.5">
                   {sharedMedia.slice(-9).reverse().map((m) => {
+                    const isGifItem = isGifMessage(m);
                     const isImageItem =
-                      m.message_type === 'image' || isSafeImageDataUrl(m.media_url);
+                      m.message_type === 'image' || isGifItem || isSafeImageDataUrl(m.media_url);
                     return (
                       <div
                         key={m.id}
@@ -1164,6 +1153,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             memberUids={conversation.member_uids || m.member_uids || []}
                             convKind={conversation.kind}
                             syncedKeyB64={syncedE2eeKey}
+                            variant={isGifItem ? 'gif' : 'photo'}
                             compact
                             onOpenImage={(url, caption, fileName) =>
                               setLightbox({ url, caption, fileName })
@@ -1171,7 +1161,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-[#118746] dark:text-[#25D366]">
-                            <Video className="h-5 w-5" />
+                            <ImageIcon className="h-5 w-5" />
                           </div>
                         )}
                       </div>
@@ -1197,7 +1187,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       className="block w-full rounded-lg bg-[#F2F7F4] px-3 py-2 text-left text-xs text-[#1D3527] hover:bg-[#E6F1EB] dark:bg-[#121F18] dark:text-[#CBE0D3] dark:hover:bg-[#192B21]"
                     >
                       <div className="truncate">
-                        {m.text && !isEncryptedTextEnvelope(m.text)
+                        {isPrivateViewMessage(m)
+                          ? isPrivateViewOpened(m, myUserId)
+                            ? 'Opened'
+                            : 'Private View'
+                          : isStickerMessage(m)
+                          ? 'Sticker'
+                          : isGifMessage(m)
+                          ? 'GIF'
+                          : m.text && !isEncryptedTextEnvelope(m.text)
                           ? stripRichFormatting(m.text)
                           : m.media_name ||
                             (m.text && isEncryptedTextEnvelope(m.text)

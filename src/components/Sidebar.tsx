@@ -9,10 +9,6 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Moon,
-  Phone,
-  PhoneIncoming,
-  PhoneMissed,
-  PhoneOutgoing,
   Pin,
   PinOff,
   Plus,
@@ -21,12 +17,9 @@ import {
   Settings,
   Sun,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 import type {
-  CallRecord,
-  CallType,
   Channel,
   ChatFilter,
   ChatPref,
@@ -37,7 +30,6 @@ import type {
 } from '../types/uchat';
 import {
   formatConversationListTime,
-  formatDuration,
   getConversationAvatar,
   getConversationDisplayName,
   getLastMessagePreview,
@@ -73,8 +65,6 @@ interface SidebarProps {
   selectedChannelId: string | null;
   onSelectChannel: (channelId: string) => void;
   onToggleFollowChannel: (channel: Channel) => void;
-  calls: CallRecord[];
-  onStartCall: (peerId: string, callType: CallType) => void;
   onOpenNewChat: () => void;
   onOpenCreateChannel: () => void;
   onOpenSettings: () => void;
@@ -112,8 +102,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedChannelId,
   onSelectChannel,
   onToggleFollowChannel,
-  calls,
-  onStartCall,
   onOpenNewChat,
   onOpenCreateChannel,
   onOpenSettings,
@@ -254,17 +242,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [filteredChannels, followedChannelIds, sessionUser.user_id]
   );
 
-  const filteredCalls = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return calls;
-    return calls.filter((c) => {
-      const peerId = c.caller_id === sessionUser.user_id ? c.callee_id : c.caller_id;
-      const p = profilesById[peerId];
-      const name = (p?.display_name || p?.username || '').toLowerCase();
-      return name.includes(q);
-    });
-  }, [calls, profilesById, search, sessionUser.user_id]);
-
   return (
     <div className="flex h-full w-full shrink-0 overflow-hidden border-r border-[#DCE6E0] bg-white md:w-[320px] lg:w-[360px] xl:w-[390px] dark:border-[#192A21] dark:bg-[#0B140F]">
       {/* Left Narrow Navigation Rail */}
@@ -310,19 +287,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }`}
           >
             <Radio className="h-5 w-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeTab('calls')}
-            title="Calls"
-            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
-              activeTab === 'calls'
-                ? 'bg-[#DCF5E5] text-[#0E7A3E] dark:bg-[#143020] dark:text-[#25D366]'
-                : 'text-[#5A7566] hover:bg-[#E8F1EC] hover:text-[#0D2016] dark:text-[#84A190] dark:hover:bg-[#14231B] dark:hover:text-white'
-            }`}
-          >
-            <Phone className="h-5 w-5" />
           </button>
         </div>
 
@@ -389,7 +353,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Top Header */}
         <div className="flex h-16 shrink-0 items-center justify-between px-4">
           <h1 className="text-lg font-bold tracking-tight text-[#0D2016] dark:text-white">
-            {activeTab === 'chats' ? 'Chats' : activeTab === 'channels' ? 'Channels' : 'Calls'}
+            {activeTab === 'chats' ? 'Chats' : 'Channels'}
           </h1>
 
           <div className="flex items-center gap-1">
@@ -425,11 +389,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
-                activeTab === 'chats'
-                  ? 'Search chats or @username'
-                  : activeTab === 'channels'
-                  ? 'Search channels'
-                  : 'Search call history'
+                activeTab === 'chats' ? 'Search chats or @username' : 'Search channels'
               }
               className="flex-1 bg-transparent text-xs text-[#0D2016] placeholder-[#6B8576] focus:outline-none dark:text-white dark:placeholder-[#5F7C6B]"
             />
@@ -703,101 +663,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
             </div>
-          )}
-
-          {activeTab === 'calls' && (
-            <>
-              {filteredCalls.length === 0 ? (
-                <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-                  <Phone className="h-8 w-8 text-[#118746]/50 dark:text-[#25D366]/45" />
-                  <p className="mt-3 text-sm font-medium text-[#1E3628] dark:text-[#CFE2D6]">No recent calls</p>
-                  <p className="mt-1 text-xs text-[#5B7566] dark:text-[#6F8B7A]">
-                    Start a WebRTC audio or video call from any direct conversation.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-0.5">
-                  {filteredCalls.map((call) => {
-                    const isOutgoing = call.caller_id === sessionUser.user_id;
-                    const peerId = isOutgoing ? call.callee_id : call.caller_id;
-                    const peer = profilesById[peerId];
-                    const name = peer?.display_name || (peer?.username ? `@${peer.username}` : peerId.slice(0, 8));
-                    const isPeerService = isServiceAccount(peer, peerId, name);
-                    const isPeerVerified = isVerifiedAccount(peer, peerId, name);
-                    const isOfficialPeer = isOfficialRestrictedAccount(peer, peerId, name);
-                    const isMissed =
-                      !isOutgoing && (call.status === 'rejected' || call.status === 'cancelled' || (call.status === 'ended' && !call.duration_sec));
-
-                    return (
-                      <div
-                        key={call.id}
-                        className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 hover:bg-[#F3F8F5] dark:hover:bg-[#111E17]"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <Avatar
-                            src={peer?.avatar_url}
-                            name={name}
-                            seed={peerId}
-                            size="md"
-                            isServiceAccount={isPeerService}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1">
-                              <span
-                                className={`truncate text-sm font-semibold ${
-                                  isMissed ? 'text-red-600 dark:text-red-400' : 'text-[#0D2016] dark:text-white'
-                                }`}
-                              >
-                                {name}
-                              </span>
-                              {isPeerVerified && <VerifiedBadge className="h-3.5 w-3.5" />}
-                            </div>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#547060] dark:text-[#82A08E]">
-                              {isMissed ? (
-                                <PhoneMissed className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />
-                              ) : isOutgoing ? (
-                                <PhoneOutgoing className="h-3.5 w-3.5 text-[#118746] dark:text-[#25D366]" />
-                              ) : (
-                                <PhoneIncoming className="h-3.5 w-3.5 text-[#118746] dark:text-[#25D366]" />
-                              )}
-                              <span>
-                                {call.call_type === 'video' ? 'Video' : 'Voice'}
-                                {call.duration_sec ? ` · ${formatDuration(call.duration_sec)}` : ''}
-                              </span>
-                              <span>·</span>
-                              <span className="font-mono text-[11px] tabular-nums">
-                                {formatConversationListTime(call.created_at)}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {!isOfficialPeer && (
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onStartCall(peerId, 'audio')}
-                              title="Voice call"
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
-                            >
-                              <Phone className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onStartCall(peerId, 'video')}
-                              title="Video call"
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#547060] hover:bg-[#E6F5EC] hover:text-[#0E7A3E] dark:text-[#8AA796] dark:hover:bg-[#192D22] dark:hover:text-[#25D366]"
-                            >
-                              <Video className="h-4 w-4" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
           )}
         </div>
       </div>

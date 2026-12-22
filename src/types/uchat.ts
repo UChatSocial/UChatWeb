@@ -60,6 +60,23 @@ export interface IncomingMessageSummary {
   hidden_for?: string[] | null;
   deleted_for_uids?: string[] | null;
   deleted_at?: string | null;
+  view_once?: boolean;
+  is_view_once?: boolean;
+  private_view?: boolean;
+  is_private_view?: boolean;
+  opened?: boolean;
+  is_opened?: boolean;
+  viewed?: boolean;
+  is_viewed?: boolean;
+  view_once_opened?: boolean;
+  private_view_opened?: boolean;
+  opened_by?: string[] | null;
+  viewed_by?: string[] | null;
+  opened_at?: string | null;
+  viewed_at?: string | null;
+  media_type?: string | null;
+  is_sticker?: boolean;
+  is_gif?: boolean;
   created_at: string;
 }
 
@@ -69,6 +86,10 @@ export type MessageType =
   | 'text'
   | 'image'
   | 'video'
+  | 'gif'
+  | 'sticker'
+  | 'private_view'
+  | 'view_once'
   | 'voice'
   | 'audio'
   | 'document'
@@ -131,6 +152,23 @@ export interface Message {
   hidden_for?: string[] | null;
   deleted_for_uids?: string[] | null;
   deleted_at?: string | null;
+  view_once?: boolean;
+  is_view_once?: boolean;
+  private_view?: boolean;
+  is_private_view?: boolean;
+  opened?: boolean;
+  is_opened?: boolean;
+  viewed?: boolean;
+  is_viewed?: boolean;
+  view_once_opened?: boolean;
+  private_view_opened?: boolean;
+  opened_by?: string[] | null;
+  viewed_by?: string[] | null;
+  opened_at?: string | null;
+  viewed_at?: string | null;
+  media_type?: string | null;
+  is_sticker?: boolean;
+  is_gif?: boolean;
   delivered_to: string[];
   read_by: string[];
   starred_by: string[];
@@ -209,7 +247,7 @@ export interface CallIceCandidate {
   created_at?: string;
 }
 
-export type SidebarTab = 'chats' | 'channels' | 'calls';
+export type SidebarTab = 'chats' | 'channels';
 export type ChatFilter = 'all' | 'unread' | 'groups' | 'pinned' | 'archived';
 
 export interface RealtimeTableEvent {
