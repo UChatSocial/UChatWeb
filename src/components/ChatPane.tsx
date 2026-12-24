@@ -46,6 +46,7 @@ import {
   isStickerMessage,
   isTypingActive,
   isVerifiedAccount,
+  PRIVATE_VIEW_UNOPENED_TEXT,
 } from '../lib/utils';
 import { stripRichFormatting } from '../lib/richText';
 import {
@@ -735,7 +736,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         : replyTo && isPrivateViewMessage(replyTo)
                         ? isPrivateViewOpened(replyTo, myUserId)
                           ? 'Opened'
-                          : 'Private View'
+                          : PRIVATE_VIEW_UNOPENED_TEXT
                         : replyTo && isStickerMessage(replyTo)
                         ? 'Sticker'
                         : replyTo && isGifMessage(replyTo)
@@ -1190,7 +1191,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         {isPrivateViewMessage(m)
                           ? isPrivateViewOpened(m, myUserId)
                             ? 'Opened'
-                            : 'Private View'
+                            : PRIVATE_VIEW_UNOPENED_TEXT
                           : isStickerMessage(m)
                           ? 'Sticker'
                           : isGifMessage(m)

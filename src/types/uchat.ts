@@ -52,6 +52,8 @@ export interface IncomingMessageSummary {
   sender_name?: string | null;
   message_type?: MessageType | string;
   text?: string | null;
+  media_name?: string | null;
+  media_url?: string | null;
   read_by?: string[] | null;
   delivered_to?: string[] | null;
   deleted?: boolean;
@@ -88,6 +90,7 @@ export type MessageType =
   | 'video'
   | 'gif'
   | 'sticker'
+  | 'private_image'
   | 'private_view'
   | 'view_once'
   | 'voice'

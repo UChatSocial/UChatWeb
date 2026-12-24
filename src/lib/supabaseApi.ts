@@ -393,7 +393,7 @@ export async function fetchIncomingMessagesForConversations(
       .map((id) => encodeURIComponent(id.replace(/[(),]/g, '')))
       .join(',');
     const rows = await rest<IncomingMessageSummary[]>(
-      `messages?select=id,conversation_id,sender_id,sender_name,message_type,text,read_by,delivered_to,deleted,created_at&conversation_id=in.(${inList})&sender_id=neq.${encodeURIComponent(myUserId)}&deleted=eq.false&order=created_at.desc&limit=${limit}`
+      `messages?select=id,conversation_id,sender_id,sender_name,text,message_type,media_name,media_url,read_by,delivered_to,deleted,created_at&conversation_id=in.(${inList})&sender_id=neq.${encodeURIComponent(myUserId)}&deleted=eq.false&order=created_at.desc&limit=${limit}`
     );
     if (Array.isArray(rows)) {
       results.push(...rows);

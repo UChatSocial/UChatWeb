@@ -25,6 +25,7 @@ import {
   isPrivateViewMessage,
   isPrivateViewOpened,
   isStickerMessage,
+  PRIVATE_VIEW_UNOPENED_TEXT,
   toggleReactionMap,
 } from '../lib/utils';
 import { stripRichFormatting } from '../lib/richText';
@@ -699,7 +700,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         const isPrivate = isPrivateViewMessage(msg);
         let body = '';
         if (isPrivate) {
-          body = isPrivateViewOpened(msg, myUid) ? 'Opened' : '🔒 Private View';
+          body = isPrivateViewOpened(msg, myUid) ? 'Opened' : PRIVATE_VIEW_UNOPENED_TEXT;
         } else if (isStickerMessage(msg)) {
           body = 'Sticker';
         } else if (isGifMessage(msg)) {
@@ -1577,6 +1578,36 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     return sum;
   }, [chatPrefsById, conversations, unreadCountByConv]);
 
+  const latestMessageByConv = useMemo(() => {
+    const map: Record<string, Message | IncomingMessageSummary> = {};
+    for (const conv of conversations) {
+      let best: Message | IncomingMessageSummary | undefined;
+      let bestTs = -Infinity;
+
+      const list = messagesByConv[conv.id];
+      if (list && list.length > 0) {
+        const tail = list[list.length - 1];
+        const ts = new Date(tail.created_at).getTime();
+        best = tail;
+        bestTs = Number.isFinite(ts) ? ts : 0;
+      }
+
+      const incomingMap = incomingByConv[conv.id];
+      if (incomingMap) {
+        for (const item of Object.values(incomingMap)) {
+          const ts = new Date(item.created_at).getTime();
+          if (Number.isFinite(ts) && ts >= bestTs) {
+            best = item;
+            bestTs = ts;
+          }
+        }
+      }
+
+      if (best) map[conv.id] = best;
+    }
+    return map;
+  }, [conversations, incomingByConv, messagesByConv]);
+
   // Reflect total unread count in the browser tab title
   useEffect(() => {
     document.title = totalUnread > 0 ? `(${totalUnread}) UChat Web` : 'UChat Web';
@@ -1687,7 +1718,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ? isPrivateViewMessage(payload.replyTo)
             ? isPrivateViewOpened(payload.replyTo, myUid)
               ? 'Opened'
-              : 'Private View'
+              : PRIVATE_VIEW_UNOPENED_TEXT
             : isStickerMessage(payload.replyTo)
             ? 'Sticker'
             : isGifMessage(payload.replyTo)
@@ -2248,6 +2279,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           conversations={conversations}
           chatPrefsById={chatPrefsById}
           unreadCountByConv={unreadCountByConv}
+          latestMessageByConv={latestMessageByConv}
           totalUnread={totalUnread}
           profilesById={profilesById}
           selectedConversationId={selectedConversationId}

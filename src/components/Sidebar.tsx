@@ -24,6 +24,8 @@ import type {
   ChatFilter,
   ChatPref,
   Conversation,
+  IncomingMessageSummary,
+  Message,
   Profile,
   SessionUser,
   SidebarTab,
@@ -53,6 +55,7 @@ interface SidebarProps {
   conversations: Conversation[];
   chatPrefsById: Record<string, ChatPref>;
   unreadCountByConv: Record<string, number>;
+  latestMessageByConv?: Record<string, Message | IncomingMessageSummary>;
   totalUnread: number;
   profilesById: Record<string, Profile>;
   selectedConversationId: string | null;
@@ -90,6 +93,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   conversations,
   chatPrefsById,
   unreadCountByConv,
+  latestMessageByConv,
   totalUnread,
   profilesById,
   selectedConversationId,
@@ -201,7 +205,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         if (!q) return true;
         const name = getConversationDisplayName(conv, sessionUser.user_id, profilesById).toLowerCase();
-        const preview = getLastMessagePreview(conv).toLowerCase();
+        const preview = getLastMessagePreview(
+          conv,
+          latestMessageByConv?.[conv.id],
+          sessionUser.user_id
+        ).toLowerCase();
         const peerUid = getPeerUid(conv, sessionUser.user_id);
         const peerUsername = peerUid ? (profilesById[peerUid]?.username_lower ?? '') : '';
         return name.includes(q) || preview.includes(q) || peerUsername.includes(q);
@@ -214,7 +222,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
         return tb - ta;
       });
-  }, [chatFilter, chatPrefsById, conversations, profilesById, search, sessionUser.user_id, unreadCountByConv]);
+  }, [chatFilter, chatPrefsById, conversations, latestMessageByConv, profilesById, search, sessionUser.user_id, unreadCountByConv]);
 
   const filteredChannels = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -554,7 +562,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                         : 'text-[#547060] dark:text-[#8AA796]'
                                     }`}
                                   >
-                                    {getLastMessagePreview(conv)}
+                                    {getLastMessagePreview(
+                                      conv,
+                                      latestMessageByConv?.[conv.id],
+                                      sessionUser.user_id
+                                    )}
                                   </span>
                                 </>
                               )}

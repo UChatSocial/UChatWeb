@@ -6,7 +6,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  EyeOff,
   FileText,
   Forward,
   Loader2,
@@ -14,7 +13,6 @@ import {
   MapPin,
   Pencil,
   Reply,
-  ShieldAlert,
   SmilePlus,
   Star,
   Trash2,
@@ -29,6 +27,7 @@ import {
   isPrivateViewOpened,
   isSafeImageDataUrl,
   isSafeMediaUrl,
+  PRIVATE_VIEW_UNOPENED_TEXT,
   isServiceAccount,
   isStickerMessage,
   isVerifiedAccount,
@@ -365,12 +364,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     }
   };
 
-  const replyPreviewText =
+  const rawReplyPreview =
     resolvedReplyText && !isEncryptedTextEnvelope(resolvedReplyText)
       ? stripRichFormatting(resolvedReplyText).trim()
       : rawReplyIsEncrypted
       ? 'Encrypted message'
       : '';
+  const replyPreviewText = /^\[private_image\]$/i.test(rawReplyPreview)
+    ? PRIVATE_VIEW_UNOPENED_TEXT
+    : rawReplyPreview;
 
   return (
     <div
@@ -600,45 +602,32 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <p className="italic text-[#5B7566] dark:text-[#88A393]">This message was deleted</p>
           ) : isPrivateView ? (
             <div
-              className={`flex min-w-[210px] max-w-[290px] items-center gap-3 rounded-xl px-3 py-2.5 ${
+              className={`flex min-w-[220px] max-w-[310px] items-center gap-2.5 rounded-[10px] border px-3 py-2 ${
                 privateViewOpened
-                  ? isOwn
-                    ? 'bg-[#C6EED6]/65 dark:bg-black/20'
-                    : 'bg-[#F2F6F4] dark:bg-black/25'
-                  : isOwn
-                  ? 'bg-[#BCE9CD]/75 dark:bg-[#072918]/75'
-                  : 'bg-[#ECF7F0] dark:bg-[#0E2418]'
+                  ? 'border-[#D4E2DA] bg-black/[0.04] dark:border-white/[0.14] dark:bg-white/[0.05]'
+                  : 'border-[#25D366]/42 bg-[#25D366]/14'
               }`}
             >
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-dashed ${
+              <span
+                aria-hidden="true"
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold leading-none ${
                   privateViewOpened
-                    ? 'border-[#8AA494] text-[#5B7566] dark:border-[#496354] dark:text-[#88A393]'
-                    : 'border-[#118746] text-[#118746] dark:border-[#25D366] dark:text-[#25D366]'
+                    ? 'border-2 border-dashed border-[#8AA494] text-[#5B7566] dark:border-white/[0.42] dark:text-white/50'
+                    : 'bg-[#25D366] text-[#0B141A]'
                 }`}
               >
-                {privateViewOpened ? (
-                  <EyeOff className="h-4 w-4" />
-                ) : (
-                  <span className="font-mono text-xs font-bold leading-none">1</span>
-                )}
-              </div>
+                {privateViewOpened ? '' : 'P'}
+              </span>
               <div className="min-w-0 flex-1">
                 <div
-                  className={`text-sm font-semibold leading-snug ${
+                  className={`text-[14px] font-semibold leading-snug ${
                     privateViewOpened
-                      ? 'italic text-[#4D6858] dark:text-[#8DAA99]'
+                      ? 'italic text-[#4D6858] opacity-78 dark:text-[#ECF8F0]'
                       : 'text-[#0B2416] dark:text-[#ECF8F0]'
                   }`}
                 >
-                  {privateViewOpened ? 'Opened' : 'Open Private View on UChat App'}
+                  {privateViewOpened ? 'Opened' : PRIVATE_VIEW_UNOPENED_TEXT}
                 </div>
-                {!privateViewOpened && (
-                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#3F634E] dark:text-[#8DB39D]">
-                    <ShieldAlert className="h-3 w-3 shrink-0" />
-                    <span className="truncate">Protected from screenshots</span>
-                  </div>
-                )}
               </div>
             </div>
           ) : isSticker && message.media_url ? (

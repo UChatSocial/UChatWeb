@@ -438,17 +438,26 @@ function cleanUrlExtension(value: string | null | undefined): string | null {
   return ext;
 }
 
+export const PRIVATE_VIEW_UNOPENED_TEXT = 'Access Private view photos from UChat app';
+
 export function isPrivateViewMessage(msg: MediaInspectable | null | undefined): boolean {
   if (!msg) return false;
-  const type = String(msg.message_type ?? '').trim().toLowerCase();
+  const msgType = String(msg.message_type ?? '').trim().toLowerCase();
   const mediaType = String(msg.media_type ?? '').trim().toLowerCase();
+  const mediaName = String(msg.media_name ?? '').trim().toLowerCase();
+  const text = typeof msg.text === 'string' ? msg.text.trim() : '';
   if (
-    type === 'private_view' ||
-    type === 'view_once' ||
-    type === 'private_photo' ||
-    type === 'private_video' ||
+    msgType === 'private_image' ||
+    msgType === 'private_view' ||
+    msgType === 'view_once' ||
+    msgType === 'private_photo' ||
+    msgType === 'private_video' ||
+    mediaType === 'private_image' ||
     mediaType === 'private_view' ||
-    mediaType === 'view_once'
+    mediaType === 'view_once' ||
+    mediaName === 'private_view' ||
+    mediaName === 'opened' ||
+    /^\[private_image\]$/i.test(text)
   ) {
     return true;
   }
@@ -468,6 +477,19 @@ export function isPrivateViewOpened(
   myUserId?: string
 ): boolean {
   if (!msg) return false;
+  const msgType = String(msg.message_type ?? '').trim().toLowerCase();
+  const mediaName = String(msg.media_name ?? '').trim().toLowerCase();
+  const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+  if (mediaName === 'opened') return true;
+  if (/^opened(\s+private\s+photo)?$/i.test(text)) return true;
+  if (
+    msgType === 'private_image' &&
+    !msg.media_url &&
+    mediaName !== '' &&
+    mediaName !== 'private_view'
+  ) {
+    return true;
+  }
   if (
     Boolean(msg.opened) ||
     Boolean(msg.is_opened) ||
@@ -549,12 +571,25 @@ export function isGifVideoSource(
 
 const RAW_E2EE_PREVIEW_REGEX = /^e2ee:v\d+:[A-Za-z0-9+/=_-]+(?::[A-Za-z0-9+/=_-]+)?$/;
 
-export function getLastMessagePreview(conv: Conversation): string {
+export function getLastMessagePreview(
+  conv: Conversation,
+  latestMsg?: MediaInspectable | null,
+  myUserId?: string
+): string {
   const lastType = String(conv.last_message_type ?? '').trim().toLowerCase();
-  if (lastType === 'private_view' || lastType === 'view_once' || lastType === 'private_photo' || lastType === 'private_video') {
-    const raw = (conv.last_message_text ?? '').trim().toLowerCase();
-    if (raw === 'opened' || raw === 'viewed') return 'Opened';
-    return '🔒 Private View';
+  const lastText = typeof conv.last_message_text === 'string' ? conv.last_message_text.trim() : '';
+  if (
+    lastType === 'private_image' ||
+    lastType === 'private_view' ||
+    lastType === 'view_once' ||
+    lastType === 'private_photo' ||
+    lastType === 'private_video' ||
+    /^\[private_image\]$/i.test(lastText)
+  ) {
+    const openedPrev =
+      (latestMsg && isPrivateViewMessage(latestMsg) && isPrivateViewOpened(latestMsg, myUserId)) ||
+      /\bopened\b/i.test(lastText);
+    return openedPrev ? 'Opened' : PRIVATE_VIEW_UNOPENED_TEXT;
   }
   if (lastType === 'sticker') {
     return 'Sticker';
